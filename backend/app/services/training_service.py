@@ -68,13 +68,16 @@ async def broadcast_event(experiment_id: int, payload: dict) -> None:
     if experiment_id not in active_websockets:
         return
     dead_socks = []
-    for ws in active_websockets[experiment_id]:
+    # A copy: a socket can register / unregister while a send awaits.
+    for ws in list(active_websockets.get(experiment_id) or []):
         try:
             await ws.send_json(payload)
         except Exception:
             dead_socks.append(ws)
+    socks = active_websockets.get(experiment_id)
     for ws in dead_socks:
-        active_websockets[experiment_id].remove(ws)
+        if socks is not None and ws in socks:
+            socks.remove(ws)
 
 
 async def _get_experiment_for_project(
@@ -1810,6 +1813,21 @@ async def start_training(
     experiment_id: int,
 ) -> dict:
     """Start training using configured runtime backend."""
+    try:
+        return await _start_training(db, project_id, experiment_id)
+    finally:
+        # Phase 7l: a local-runtime start reserves its one slot synchronously after the capacity check;
+        # a successful launch has moved it to the runner registry, every failure path gives it back here.
+        from app.services.training_local_runtime import release_local_reservation
+
+        release_local_reservation(int(experiment_id))
+
+
+async def _start_training(
+    db: AsyncSession,
+    project_id: int,
+    experiment_id: int,
+) -> dict:
     exp = await _get_experiment_for_project(db, project_id, experiment_id)
     if not exp:
         raise ValueError(f"Experiment {experiment_id} not found in project {project_id}")
@@ -1824,6 +1842,15 @@ async def start_training(
     # single-seed dispatch even though they share a group_id with siblings).
     seed_list = _resolve_seeds(dict(exp.config or {}))
     if len(seed_list) > 1 and exp.seed_value is None:
+        # Phase 7l: the local runtime trains one run at a time, so a seed group's children could never
+        # all start (they would sit PENDING and the group would never aggregate). Refused up front.
+        group_cfg = dict(exp.config or {})
+        group_cfg.setdefault("base_model", exp.base_model)
+        if resolve_training_runtime_id(group_cfg)[0] == BUILTIN_LOCAL_PROCESS_RUNTIME_ID:
+            raise ValueError(
+                f"This run asks for {len(seed_list)} seeds, but the local runtime (builtin.local_process) trains "
+                "one run at a time. Set seeds to 1 for a local run, or train the seed group on a worker runtime."
+            )
         return await _start_seed_group(db, project_id, exp, seed_list)
 
     resolved_config = dict(exp.config or {})

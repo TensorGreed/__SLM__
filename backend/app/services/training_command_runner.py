@@ -142,6 +142,7 @@ async def run_training_command(
     timeout_seconds: int | None = None,
     timeout_source: str | None = None,
     label: str = "worker",
+    stop_process_on_error: bool = False,
 ) -> dict:
     """Run ``command`` for ``experiment_id`` to the end; returns ``{returncode, cancelled, payload,
     failure_message}`` (or ``{cancelled: True}`` when cancelled before spawning / ``{skipped: reason}``
@@ -528,6 +529,17 @@ async def run_training_command(
             "failure_message": failure_message,
         }
     finally:
+        if stop_process_on_error and process.returncode is None:
+            # The runner is leaving (an exception, or its task was cancelled) while train.py still runs:
+            # nothing would follow it any more, so stop it before its record (and the run's slot) is
+            # released. Off for the Celery worker, whose re-delivery logic relies on a live process
+            # outliving a worker restart.
+            try:
+                await tps.terminate_process_record(
+                    process_record or tps.read_training_process(output_dir), grace_seconds=5.0
+                )
+            except Exception as stop_error:  # noqa: BLE001
+                logger.warning("could not stop training process for experiment %s: %s", experiment_id, stop_error)
         tps.mark_task_done(output_dir, task_id=task_id, returncode=process.returncode)
         tps.clear_training_process(output_dir, pid=process.pid)
         publisher_stop.set()

@@ -50,7 +50,10 @@ SMALL_MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
 QUICK_CONFIG = {
     "base_model": SMALL_MODEL,
     "run_preset": "quick_cpu",
+    "training_mode": "sft",
     "max_steps": 60,
+    "num_seeds": 1,
+    "seeds": None,
     "use_lora": True,
     "optimizer": "adamw_torch",
     "training_runtime_id": "builtin.local_process",
@@ -367,6 +370,62 @@ class LocalRuntimeTests(unittest.TestCase):
 
         asyncio.run(settle())
 
+    def test_multi_seed_is_refused_on_the_local_runtime(self):
+        """Review fix 1: the local runtime trains one run at a time, so a seed group is refused up front (400,
+        nothing created or changed) instead of leaving children PENDING and the leader RUNNING forever."""
+        from app.services.training_local_runtime import active_local_run_ids
+
+        project_id = self._project()
+        for extra in ({"num_seeds": 3}, {"seeds": [1, 2]}, {"num_seeds": 2, "parallel_seeds": True}):
+            before = len(_CLIENT.get(f"/api/projects/{project_id}/training/experiments").json())
+            experiment_id = self._create(project_id, {**QUICK_CONFIG, **extra})
+            resp = self._start(project_id, experiment_id)
+            self.assertEqual(resp.status_code, 400, resp.text)
+            self.assertIn("local runtime", resp.text)
+            self.assertIn("one run at a time", resp.text)
+            self.assertEqual(str(self._experiment(project_id, experiment_id)["status"]).lower(), "pending")
+            rows = _CLIENT.get(f"/api/projects/{project_id}/training/experiments").json()
+            self.assertEqual(len(rows), before + 1, "no seed children were created")
+        self.assertEqual(active_local_run_ids(), [])
+
+    def test_two_concurrent_starts_one_409_and_failed_starts_free_the_slot(self):
+        """Review fix 2: the slot is reserved synchronously right after the capacity check, so two starts
+        racing through the awaits between the check and the launch cannot both win; a start that fails
+        after the check (preflight) gives the slot back."""
+        import threading
+
+        from app.services.training_local_runtime import active_local_run_ids
+
+        project_id = self._project()
+        # A failing start (preflight refuses the size) after the capacity check frees the slot.
+        big = self._create(project_id, {**QUICK_CONFIG, "base_model": "Qwen/Qwen2.5-7B-Instruct"}, name="big")
+        resp = self._start(project_id, big)
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertEqual(active_local_run_ids(), [])
+
+        first = self._create(project_id, name="first")
+        second = self._create(project_id, name="second")
+        codes: dict[int, int] = {}
+        barrier = threading.Barrier(2)
+
+        def go(experiment_id: int) -> None:
+            barrier.wait()
+            codes[experiment_id] = self._start(project_id, experiment_id).status_code
+
+        with patch.dict(os.environ, {"FAKE_TRAINER_MODE": "sleep"}):
+            threads = [threading.Thread(target=go, args=(e,)) for e in (first, second)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+            self.assertEqual(sorted(codes.values()), [200, 409], codes)
+            winner = next(e for e, c in codes.items() if c == 200)
+            loser = next(e for e, c in codes.items() if c == 409)
+            self._wait_process_record(Path(self._experiment(project_id, winner)["output_dir"]))
+        self.assertEqual(str(self._experiment(project_id, loser)["status"]).lower(), "pending")
+        resp = _CLIENT.post(f"/api/projects/{project_id}/training/experiments/{winner}/cancel")
+        self.assertEqual(resp.status_code, 200, resp.text)
+
     def test_quick_preset_refuses_a_large_base_model(self):
         project_id = self._project()
         experiment_id = self._create(project_id, {**QUICK_CONFIG, "base_model": "Qwen/Qwen2.5-7B-Instruct"})
@@ -457,6 +516,147 @@ class QuickCpuHelpersTests(unittest.TestCase):
             self.assertEqual(trs.resolve_default_training_runtime_id(), "builtin.local_process")
         with patch.object(settings, "TRAINING_BACKEND", "external"):
             self.assertEqual(trs.resolve_default_training_runtime_id(), "builtin.external_celery")
+
+
+class LocalRuntimeUnitTests(unittest.TestCase):
+    """Review fixes 2-4 below the HTTP layer (no Jobs, no lifespan state beyond the module client)."""
+
+    def test_capacity_reservation_is_taken_with_no_await_after_the_check(self):
+        from app.services import training_local_runtime as tlr
+
+        async def slow_db_check(exclude_experiment_id=None):
+            await asyncio.sleep(0.05)  # both starts pass the database check before either reserves
+            return []
+
+        async def race() -> list:
+            with patch.object(tlr, "_live_local_runs_in_db", slow_db_check):
+                return await asyncio.gather(
+                    tlr.ensure_local_capacity(901), tlr.ensure_local_capacity(902), return_exceptions=True
+                )
+
+        try:
+            outcomes = asyncio.run(race())
+            errors = [o for o in outcomes if isinstance(o, Exception)]
+            self.assertEqual(len(errors), 1, outcomes)
+            self.assertIn("already running", str(errors[0]))
+            self.assertEqual(len(tlr.active_local_run_ids()), 1)
+        finally:
+            tlr.release_local_reservation(901)
+            tlr.release_local_reservation(902)
+        self.assertEqual(tlr.active_local_run_ids(), [])
+
+    def test_start_handshake_waits_for_this_start_and_never_spawns_on_timeout(self):
+        """Review fix 3: a re-start of a FAILED / CANCELLED local run already carries ``runtime_kind`` from
+        the earlier attempt; the handshake waits for status RUNNING with THIS runner's task id, and on a
+        timeout the runner returns without spawning (and clears a stale cancel marker)."""
+        from app.services import training_local_runtime as tlr
+
+        project = _CLIENT.post("/api/projects", json={"name": f"hs-{uuid.uuid4().hex[:8]}", "description": "x"})
+        project_id = int(project.json()["id"])
+        output_dir = Path(settings.DATA_DIR) / f"hs-{uuid.uuid4().hex[:8]}"
+        output_dir.mkdir(parents=True)
+
+        async def seed(status, task_id) -> int:
+            async with async_session_factory() as db:
+                exp = Experiment(
+                    project_id=project_id, name="hs", status=status, training_mode=TrainingMode.SFT,
+                    base_model=SMALL_MODEL, output_dir=str(output_dir),
+                    config={"_runtime": {"backend": "external", "runtime_kind": "local_process",
+                                         "local_task_id": task_id}},
+                )
+                db.add(exp)
+                await db.commit()
+                return int(exp.id)
+
+        old = asyncio.run(seed(ExperimentStatus.CANCELLED, "local-old"))
+        running = asyncio.run(seed(ExperimentStatus.RUNNING, "local-new"))
+        try:
+            with patch.object(tlr, "_START_HANDSHAKE_SECONDS", 0.5):
+                self.assertFalse(asyncio.run(tlr._wait_for_start_handshake(old, "local-new")))
+                self.assertFalse(asyncio.run(tlr._wait_for_start_handshake(running, "local-other")))
+                self.assertTrue(asyncio.run(tlr._wait_for_start_handshake(running, "local-new")))
+
+                async def must_not_run(**kwargs):
+                    raise AssertionError("spawned although the start never committed")
+
+                tps.write_cancel_marker(output_dir)
+                with patch("app.services.training_command_runner.run_training_command", must_not_run):
+                    out = asyncio.run(tlr._run_local(
+                        experiment_id=old, command="true", log_path=str(output_dir / "log.json"),
+                        output_dir=str(output_dir), task_id="local-new", timeout_seconds=None, timeout_source=None,
+                    ))
+            self.assertEqual(out.get("skipped"), "start_not_committed")
+            self.assertFalse(tps.cancel_requested(output_dir))
+        finally:
+            async def settle() -> None:
+                async with async_session_factory() as db:
+                    exp = await db.get(Experiment, running)
+                    exp.status = ExperimentStatus.FAILED
+                    await db.commit()
+
+            asyncio.run(settle())
+
+    def _runner_cancelled_mid_run(self, stop_process_on_error: bool) -> tuple[dict, int]:
+        from app.services.training_command_runner import run_training_command
+
+        output_dir = Path(settings.DATA_DIR) / f"runner-{uuid.uuid4().hex[:8]}"
+        output_dir.mkdir(parents=True)
+
+        async def noop(payload: dict) -> None:
+            return None
+
+        async def scenario() -> tuple[dict, int]:
+            task = asyncio.create_task(run_training_command(
+                experiment_id=999999, command=f'{sys.executable} -c "import time; time.sleep(120)"',
+                log_path=str(output_dir / "log.json"), output_dir=str(output_dir), publish=noop,
+                task_id=f"local-x-{uuid.uuid4().hex[:6]}", label="local",
+                stop_process_on_error=stop_process_on_error,
+            ))
+            record = None
+            for _ in range(200):
+                record = tps.read_training_process(output_dir)
+                if record and tps.process_cmdline(int(record["pid"])):
+                    break
+                await asyncio.sleep(0.05)
+            self.assertIsNotNone(record)
+            task.cancel()  # the runner leaves mid-run (as on an exception)
+            await asyncio.gather(task, return_exceptions=True)
+            return record, int(record["pid"])
+
+        return asyncio.run(scenario())
+
+    def test_runner_leaving_mid_run_stops_train_py_on_the_local_runtime(self):
+        """Review fix 4: the local runner stops a still-running ``train.py`` before releasing its record;
+        the worker runner (default) leaves it alone (its re-delivery logic relies on a live process)."""
+        _, pid = self._runner_cancelled_mid_run(stop_process_on_error=True)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and tps._group_members(pid):
+            time.sleep(0.1)
+        self.assertEqual(tps._group_members(pid), [])
+
+        _, pid = self._runner_cancelled_mid_run(stop_process_on_error=False)
+        try:
+            self.assertNotEqual(tps._group_members(pid), [], "worker runner: the process is left running")
+        finally:
+            os.killpg(pid, signal.SIGKILL)
+
+    def test_broadcast_tolerates_a_socket_unregistered_during_a_send(self):
+        experiment_id = 990000 + (os.getpid() % 1000)
+
+        class Dropping:
+            async def send_json(self, payload):
+                training_service.unregister_websocket(experiment_id, self)  # gone mid-send
+                raise RuntimeError("closed")
+
+        ok = _RecordingSocket()
+        dropping = Dropping()
+        training_service.register_websocket(experiment_id, dropping)
+        training_service.register_websocket(experiment_id, ok)
+        try:
+            asyncio.run(training_service.broadcast_event(experiment_id, {"type": "log", "text": "x"}))
+            self.assertEqual(ok.messages, [{"type": "log", "text": "x"}])
+        finally:
+            training_service.unregister_websocket(experiment_id, ok)
 
 
 if __name__ == "__main__":  # pragma: no cover

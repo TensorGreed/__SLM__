@@ -459,15 +459,24 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   waits for the start request to save `_runtime.runtime_kind == "local_process"` (30 s handshake) before reading
   state. Process group / cancel marker / `training_process_service` are the same as the worker path; cancel skips
   the Celery revoke. **One local run at a time per backend process** (`ensure_local_capacity` → 409 "already
-  running"). Startup sweep `sweep_orphaned_local_runs` (in `main.py` lifespan) terminates a recorded process group
+  running"); the slot is reserved synchronously right after the check (`_RESERVED`, part of
+  `active_local_run_ids`) and `start_training` (a thin wrapper over `_start_training`) gives it back on every exit
+  (`release_local_reservation`; a launched run is tracked by its runner task). A **seed group** on the local runtime
+  is refused up front (400: "trains one run at a time") — its children could never all start. The runner's start
+  handshake waits for status RUNNING **and** `_runtime.local_task_id == ` its task id (a re-start of a failed run
+  already carries `runtime_kind`); on its 30 s timeout it returns without spawning. If the local runner leaves
+  mid-run (exception / task cancelled), `run_training_command(stop_process_on_error=True)` stops `train.py` before
+  clearing its record (the worker keeps the old behaviour: a live process outlives a worker restart by design).
+  `broadcast_event` iterates a copy and removes dead sockets only when still registered. Startup sweep `sweep_orphaned_local_runs` (in `main.py` lifespan) terminates a recorded process group
   and marks a still-RUNNING local run FAILED (`_runtime.orphaned_local_run`): a server restart or `--reload` stops
   local runs.
 - **`max_steps`** (TrainingConfig, opt-in, ge 1; `train.resolve_max_steps`): caps the HF trainer; the report's
   `epochs` is the trainer's actual `state.epoch` and it records `max_steps`. The token-classification script
   ignores it.
 - **Preset** (`run_preset: "quick_cpu"`; the frontend's `QUICK_CPU_PRESET` in `components/training/quickCpuRun.ts`,
-  laid over the form's own body): `max_steps: 60, use_lora: true, optimizer: adamw_torch,
-  training_runtime_id: builtin.local_process, auto_lift_max_new_tokens: "auto"`. The three new schema keys are
+  laid over the form's own body, minus `parallel_seeds`): `training_mode: sft, max_steps: 60, use_lora: true,
+  optimizer: adamw_torch, num_seeds: 1, seeds: null, training_runtime_id: builtin.local_process,
+  auto_lift_max_new_tokens: "auto"`. The three new schema keys are
   dropped from dumps when unset (`model_serializer(mode="wrap")`), so every other stored config is byte-identical.
   Preflight (`quick_cpu_run_service.quick_cpu_guard`) blocks a quick run on a base model over 0.5B params and warns
   when the size is unknown.
@@ -483,8 +492,10 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   config, else `runtime_config.auto_lift_max_new_tokens` on the project, else `AUTO_LIFT_EVAL_MAX_NEW_TOKENS`.
   `"auto"` = the test split's longest answer (`row_answer_text`, a port of the frontend's `rowAnswerText`) / 4
   chars per token × 1.25, floor 64, cap 256. The source is recorded (`run` / `run_auto` / `project` /
-  `project_auto` / `setting`) with `max_new_tokens` on the lift result; the cached base-model result is reused only
-  when its recorded budget matches (a legacy result without a record stands only for the setting default).
+  `project_auto` / `setting`) with `max_new_tokens` on the lift result. Only when a run / project set the budget
+  (source not `setting`) is the cached base-model result reused just when its recorded budget matches (a result
+  without a record stands only for the setting default); a run without the keys reuses exactly as before 7l — so
+  it can reuse a base result a quick run scored with its own (smaller) budget.
 - **Wording**: the watcher and lift results carry `run_preset` + `max_steps` (`quick_run_fields`); the bell
   prefixes "Quick run (60 steps on CPU)"; the Verdict card's built-in line adds "Quick run: 60 steps on CPU, scored
   on N test rows (max M new tokens). A real before/after on a small set: it shows direction; the line below says

@@ -487,10 +487,11 @@ def _filed_base_generation_matches(result: EvalResult, generation: dict[str, Any
 
 
 def _base_token_budget_matches(result: EvalResult, generation: dict[str, Any] | None) -> bool:
-    """A cached base result stands only for the lift's own max-new-tokens budget (phase 7l: a run or project
-    can set its own): its recorded ``details.inference.max_new_tokens_requested`` must equal it. A result
-    without the record stands only for the setting's default (the only budget the lift check used then).
-    ``generation`` None: no check (callers outside the lift check)."""
+    """A cached base result stands only for the lift's own max-new-tokens budget when a run or project set
+    one (phase 7l, ``auto_lift_max_new_tokens``): its recorded ``details.inference.max_new_tokens_requested``
+    must equal it. A result without the record stands only for the setting's default (the only budget the
+    lift check used then). ``generation`` None: no check -- callers outside the lift check, and every lift
+    whose budget comes from the setting (``check_token_budget`` False), so those reuse exactly as before."""
     if not generation or generation.get("max_new_tokens") is None:
         return True
     wanted = int(generation["max_new_tokens"])
@@ -590,6 +591,7 @@ async def _reusable_baseline_result_with_basis(
     max_samples: int | None = None,
     null_as_absent: bool = False,
     generation: dict[str, Any] | None = None,
+    check_token_budget: bool = False,
 ) -> tuple[EvalResult | None, str | None]:
     """``_reusable_baseline_result`` plus why it may be reused: ``"mtime"``
     (newer than the test file) or ``"content"`` (older than a rewrite of the
@@ -662,7 +664,7 @@ async def _reusable_baseline_result_with_basis(
             continue
         if not _filed_base_generation_matches(candidate, generation):
             continue
-        if not _base_token_budget_matches(candidate, generation):
+        if check_token_budget and not _base_token_budget_matches(candidate, generation):
             continue
         if not _baseline_decoding_matches(candidate, decoding, checked):
             continue
@@ -841,6 +843,7 @@ async def _baseline_bar(
     judge_label: str | None,
     report,
     fractions: tuple[float, float],
+    check_token_budget: bool = False,
 ) -> tuple[EvalResult, bool, dict[str, Any]]:
     """The strongest-baseline rule: the base model scored with neutral
     decoding and, when its own ``generation_config`` sets a processor
@@ -892,6 +895,7 @@ async def _baseline_bar(
         db, baseline_exp, project_id, judge_label=judge_label, scoring_fingerprint=scoring_fp,
         tool_call_fingerprint=tool_fp, sql_execution_fingerprint=sql_fp, checked=checked,
         max_samples=common.get("max_samples"), null_as_absent=null_on, generation=_lift_generation(common),
+        check_token_budget=check_token_budget,
     )
     reused = neutral is not None
     bases = [neutral_basis]
@@ -915,7 +919,7 @@ async def _baseline_bar(
             db, baseline_exp, project_id, judge_label=judge_label, decoding=MODEL_DECODING,
             scoring_fingerprint=scoring_fp, tool_call_fingerprint=tool_fp, sql_execution_fingerprint=sql_fp,
             checked=checked, max_samples=common.get("max_samples"), null_as_absent=null_on,
-            generation=_lift_generation(common),
+            generation=_lift_generation(common), check_token_budget=check_token_budget,
         )
         bases.append(own_basis)
         if own_result is None:
@@ -1211,6 +1215,7 @@ async def run_post_training_lift_eval(
     baseline_result, baseline_reused, baseline_bar, baseline_reuse_basis = await _baseline_bar(
         db, baseline_exp=baseline_exp, project_id=project_id, base_model=exp.base_model, common=common,
         judge_label=answer_judge.label if answer_judge else None, report=_report, fractions=(0.1, 0.3),
+        check_token_budget=lift_max_new_tokens(project, exp)[1] != "setting",
     )
 
     await _report(0.55, f"Evaluating fine-tuned run #{experiment_id}")
@@ -1405,6 +1410,7 @@ async def _run_seed_group_lift_eval(
     baseline_result, baseline_reused, baseline_bar, baseline_reuse_basis = await _baseline_bar(
         db, baseline_exp=baseline_exp, project_id=project.id, base_model=leader.base_model, common=common,
         judge_label=answer_judge.label if answer_judge else None, report=report, fractions=(0.05, 0.1),
+        check_token_budget=lift_max_new_tokens(project, leader)[1] != "setting",
     )
 
     seeds: list[dict[str, Any]] = []

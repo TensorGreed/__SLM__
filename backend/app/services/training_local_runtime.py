@@ -41,14 +41,23 @@ ORPHANED_LOCAL_RUN_MESSAGE = (
 
 # experiment id -> the runner task (strong references; removed when the task ends).
 _LOCAL_RUNS: dict[int, asyncio.Task] = {}
+# Starts that passed the capacity check and have not launched (or failed) yet: they hold the slot, so two
+# concurrent starts cannot both pass the check across the awaits between the check and the launch.
+_RESERVED: set[int] = set()
 
 # How long the runner waits for ``start_training`` to save the run's runtime block before spawning.
 _START_HANDSHAKE_SECONDS = 30.0
 
 
 def active_local_run_ids() -> list[int]:
-    """Experiment ids whose local runner task is still running in this process."""
-    return sorted(exp_id for exp_id, task in _LOCAL_RUNS.items() if not task.done())
+    """Experiment ids whose local runner task is still running in this process, plus reserved starts."""
+    running = {exp_id for exp_id, task in _LOCAL_RUNS.items() if not task.done()}
+    return sorted(running | _RESERVED)
+
+
+def release_local_reservation(experiment_id: int) -> None:
+    """Give back a start's slot (no-op when it holds none; a launched run is tracked by its runner)."""
+    _RESERVED.discard(int(experiment_id))
 
 
 def is_local_run(config: dict | None) -> bool:
@@ -84,6 +93,13 @@ async def ensure_local_capacity(experiment_id: int) -> None:
             busy = await _live_local_runs_in_db(exclude_experiment_id=experiment_id)
         except Exception as exc:  # noqa: BLE001 - the in-process registry is the main guard
             logger.warning("local runtime capacity check skipped the database: %s", exc)
+    if not busy:
+        # Re-checked and reserved with no await in between: the slot is this start's until it launches or
+        # fails (``release_local_reservation``, called by ``start_training`` on every exit).
+        busy = [exp_id for exp_id in active_local_run_ids() if exp_id != int(experiment_id)]
+        if not busy:
+            _RESERVED.add(int(experiment_id))
+            return
     if busy:
         raise ValueError(
             f"Run #{busy[0]} is already running on this machine (local runtime). The local runtime trains one "
@@ -91,9 +107,22 @@ async def ensure_local_capacity(experiment_id: int) -> None:
         )
 
 
-async def _wait_for_start_handshake(experiment_id: int) -> None:
-    """Wait until ``start_training`` has saved this run's runtime block (``runtime_kind``), so the
-    runner's own status writes never race the start request's write of the same row."""
+def _start_committed(exp: Any, task_id: str) -> bool:
+    """This start (not an earlier attempt of the same run) is saved: RUNNING with this runner's task id."""
+    from app.models.experiment import ExperimentStatus
+
+    if exp is None or exp.status != ExperimentStatus.RUNNING:
+        return False
+    runtime = (exp.config or {}).get("_runtime") if isinstance(exp.config, dict) else None
+    return isinstance(runtime, dict) and str(runtime.get("local_task_id") or "") == task_id
+
+
+async def _wait_for_start_handshake(experiment_id: int, task_id: str) -> bool:
+    """Wait until ``start_training``'s request has committed THIS start (status RUNNING and
+    ``_runtime.local_task_id == task_id``), so the runner's own status writes never race the start
+    request's write of the same row. A re-start of a failed / cancelled local run already carries
+    ``runtime_kind`` from its earlier attempt, so that alone is not enough. False on timeout: the start
+    never committed, and the runner must not spawn."""
     from app.database import async_session_factory
     from app.models.experiment import Experiment
 
@@ -102,12 +131,12 @@ async def _wait_for_start_handshake(experiment_id: int) -> None:
         try:
             async with async_session_factory() as db:
                 exp = await db.get(Experiment, experiment_id)
-                if exp is not None and is_local_run(exp.config):
-                    return
+                if _start_committed(exp, task_id):
+                    return True
         except Exception:  # noqa: BLE001 - keep waiting until the deadline
             pass
         if asyncio.get_running_loop().time() >= deadline:
-            return
+            return False
         await asyncio.sleep(0.2)
 
 
@@ -127,7 +156,17 @@ async def _run_local(
     async def _publish(payload: dict) -> None:
         await broadcast_event(experiment_id, payload)
 
-    await _wait_for_start_handshake(experiment_id)
+    if not await _wait_for_start_handshake(experiment_id, task_id):
+        # Nothing was spawned. The registry entry goes with this task (done callback); a cancel marker
+        # written meanwhile must not stop the next attempt.
+        logger.warning(
+            "local training run %s: the start (task %s) was not saved within %.0fs; not starting train.py",
+            experiment_id, task_id, _START_HANDSHAKE_SECONDS,
+        )
+        from app.services import training_process_service as tps
+
+        tps.clear_cancel_marker(output_dir)
+        return {"returncode": None, "skipped": "start_not_committed"}
     try:
         return await run_training_command(
             experiment_id=experiment_id,
@@ -139,6 +178,7 @@ async def _run_local(
             timeout_seconds=timeout_seconds,
             timeout_source=timeout_source,
             label="local",
+            stop_process_on_error=True,
         )
     except Exception as exc:  # noqa: BLE001 - never leave the run RUNNING on a runner crash
         logger.exception("local training runner for experiment %s failed", experiment_id)
@@ -194,6 +234,7 @@ def launch_local_training(
         name=f"local-training-{experiment_id}",
     )
     _LOCAL_RUNS[int(experiment_id)] = task
+    _RESERVED.discard(int(experiment_id))
 
     def _forget(done: asyncio.Task, exp_id: int = int(experiment_id)) -> None:
         if _LOCAL_RUNS.get(exp_id) is done:
@@ -253,5 +294,6 @@ __all__ = [
     "is_local_run",
     "launch_local_training",
     "local_runtime_validation_errors",
+    "release_local_reservation",
     "sweep_orphaned_local_runs",
 ]

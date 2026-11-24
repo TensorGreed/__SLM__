@@ -5,8 +5,11 @@ exports[`Quick real run (CPU) card > without CUDA: shows an estimate, and Launch
   "auto_lift_max_new_tokens": "auto",
   "base_model": "HuggingFaceTB/SmolLM2-135M-Instruct",
   "max_steps": 60,
+  "num_seeds": 1,
   "optimizer": "adamw_torch",
   "run_preset": "quick_cpu",
+  "seeds": null,
+  "training_mode": "sft",
   "training_runtime_id": "builtin.local_process",
   "use_lora": true,
 }

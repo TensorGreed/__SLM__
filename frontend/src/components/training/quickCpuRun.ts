@@ -6,9 +6,13 @@
 /** The keys the quick preset adds to the form's create body (and nothing else). */
 export const QUICK_CPU_PRESET = {
     run_preset: 'quick_cpu',
+    // A LoRA SFT quick run: one run (the local runtime trains one at a time, so no seed group).
+    training_mode: 'sft',
     max_steps: 60,
     use_lora: true,
     optimizer: 'adamw_torch',
+    num_seeds: 1,
+    seeds: null,
     training_runtime_id: 'builtin.local_process',
     auto_lift_max_new_tokens: 'auto',
 } as const;
@@ -17,7 +21,9 @@ export const QUICK_CPU_PRESET_ID = QUICK_CPU_PRESET.run_preset;
 
 /** The create body of a quick run: the form's body (task shape, base model, profile defaults) + the preset. */
 export function buildQuickCpuRunConfig(formConfig: Record<string, unknown>): Record<string, unknown> {
-    return { ...formConfig, ...QUICK_CPU_PRESET };
+    const body: Record<string, unknown> = { ...formConfig, ...QUICK_CPU_PRESET };
+    delete body.parallel_seeds;
+    return body;
 }
 
 export interface QuickRunInfo {

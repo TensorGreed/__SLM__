@@ -181,7 +181,10 @@ class RealTrainingPathTests(unittest.TestCase):
 # (frontend/src/components/training/quickCpuRun.ts, QUICK_CPU_PRESET).
 QUICK_CPU_PRESET = {
     "run_preset": "quick_cpu",
+    "training_mode": "sft",
     "max_steps": 60,
+    "num_seeds": 1,
+    "seeds": None,
     "use_lora": True,
     "optimizer": "adamw_torch",
     "training_runtime_id": "builtin.local_process",

@@ -2129,8 +2129,9 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 - The lift check's `max_new_tokens` comes from `post_training_eval_service.lift_max_new_tokens`: run config
   `auto_lift_max_new_tokens`, then project `runtime_config.auto_lift_max_new_tokens`, then
   `AUTO_LIFT_EVAL_MAX_NEW_TOKENS`; `"auto"` sizes it from the test split's longest answer (floor 64, cap 256). The
-  result records `max_new_tokens` + `max_new_tokens_source`; a cached base-model result is reused only when its
-  recorded budget matches. Unset everywhere = the setting, as before.
+  result records `max_new_tokens` + `max_new_tokens_source`. With a run / project budget, a cached base-model
+  result is reused only when its recorded budget matches (`check_token_budget`); unset everywhere = the setting,
+  and the cache behaves exactly as before.
 - A run with `run_preset: "quick_cpu"`: VerdictCard (`quickRun` prop, from `quickRunInfo(run.config)`) adds the
   quick-run note to the built-in line and always shows `evidence.sizing.line`; no change to the verdict wording.
   Detail in `agent-notes/training.md` (phase 7l).

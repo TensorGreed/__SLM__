@@ -7,15 +7,24 @@ describe('quick CPU run helpers (phase 7l)', () => {
     it('the preset is exactly these keys, laid over the form body', () => {
         expect(QUICK_CPU_PRESET).toEqual({
             run_preset: 'quick_cpu',
+            training_mode: 'sft',
             max_steps: 60,
             use_lora: true,
             optimizer: 'adamw_torch',
+            num_seeds: 1,
+            seeds: null,
             training_runtime_id: 'builtin.local_process',
             auto_lift_max_new_tokens: 'auto',
         });
         expect(buildQuickCpuRunConfig({ base_model: 'm', task_type: 'causal_lm', use_lora: false })).toEqual({
             base_model: 'm', task_type: 'causal_lm', ...QUICK_CPU_PRESET,
         });
+        // A seed group / another mode on the form never reaches a quick run (one LoRA SFT run).
+        const fromSeeds = buildQuickCpuRunConfig({
+            base_model: 'm', num_seeds: 3, seeds: [1, 2, 3], parallel_seeds: true, training_mode: 'dpo', lora_r: 32,
+        });
+        expect(fromSeeds).toEqual({ base_model: 'm', lora_r: 32, ...QUICK_CPU_PRESET });
+        expect(fromSeeds).not.toHaveProperty('parallel_seeds');
     });
 
     it('reads a stored run config', () => {

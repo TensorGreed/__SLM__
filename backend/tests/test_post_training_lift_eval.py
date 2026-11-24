@@ -365,8 +365,9 @@ class LiftEvalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_token_budget_auto_is_sized_from_the_test_answers_and_keys_the_base_cache(self):
         """Phase 7l: a run's ``auto_lift_max_new_tokens: "auto"`` sizes both evals' budget from the test
-        split's longest answer (300 chars -> 160 tokens); a cached base result scored with another budget is
-        not reused (the base is re-run), one with the same budget is. Unset keeps the setting's budget."""
+        split's longest answer (300 chars -> 160 tokens). For such a run, a cached base result scored with
+        another budget is not reused (the base is re-run) and one with the same budget is. A run with no
+        budget key (source "setting") reuses the cached base exactly as before phase 7l: no budget check."""
         from app.config import settings
 
         self.record_tokens = True
@@ -379,21 +380,26 @@ class LiftEvalTests(unittest.IsolatedAsyncioTestCase):
         )
         quick = {"_runtime": {"backend": "external"}, "auto_lift_max_new_tokens": "auto", "run_preset": "quick_cpu",
                  "max_steps": 60}
+        plain_first = await self._run(pid)
         first = await self._run(pid, config=quick)
         plain = await self._run(pid)
         again = await self._run(pid, config=quick)
+        default = int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)
         with mock.patch.object(settings, "DATA_DIR", self.root):
+            out = await self._lift(pid, plain_first)
+            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [default, default])
+            self.assertEqual(out["max_new_tokens_source"], "setting")
+            self.assertNotIn("run_preset", out)
+            self.eval_calls.clear()
             out = await self._lift(pid, first)
+            self.assertFalse(out["baseline_reused"], "a base result at the setting's budget is not the bar for 160")
             self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [160, 160])
             self.assertEqual((out["max_new_tokens"], out["max_new_tokens_source"]), (160, "run_auto"))
             self.assertEqual((out["run_preset"], out["max_steps"]), ("quick_cpu", 60))
             self.eval_calls.clear()
             out = await self._lift(pid, plain)
-            default = int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)
-            self.assertFalse(out["baseline_reused"], "a base result at 160 tokens is not the bar for a 256 run")
-            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [default, default])
-            self.assertEqual(out["max_new_tokens_source"], "setting")
-            self.assertNotIn("run_preset", out)
+            self.assertTrue(out["baseline_reused"], "a run without the new keys reuses the cached base as before")
+            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [default])
             self.eval_calls.clear()
             out = await self._lift(pid, again)
             self.assertTrue(out["baseline_reused"], "same budget: the cached base result is reused")
