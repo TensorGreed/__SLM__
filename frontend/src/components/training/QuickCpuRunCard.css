@@ -1,0 +1,26 @@
+/* Phase 7l: the quick real run on CPU (Train, no CUDA only). */
+
+.quick-cpu-run {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    border-color: var(--accent-border);
+}
+
+.quick-cpu-run__head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
+.quick-cpu-run__title {
+    margin: 0;
+    font-size: var(--font-size-md);
+}
+
+.quick-cpu-run__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-md);
+}

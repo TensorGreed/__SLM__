@@ -25,6 +25,7 @@ import { toast } from '../../stores/toastStore';
 import TrainingKillSwitch from './TrainingKillSwitch';
 import TrainingLossSparkline from './TrainingLossSparkline';
 import { unjudgedReasonsText } from '../evaluation/unjudgedNotice';
+import { quickRunBellLabel } from '../training/quickCpuRun';
 import './NotificationBell.css';
 
 
@@ -225,6 +226,15 @@ export function seedPoolText(raw: unknown): string | null {
 }
 
 function jobOutcomeSummaryCore(job: Job): string | null {
+    const core = jobOutcomeSummaryBase(job);
+    // Phase 7l: a quick CPU run (training watcher + its lift check) says so first.
+    const quick = job.status === 'succeeded' && (job.kind === 'training_start' || job.kind === 'post_training_lift_eval')
+        ? quickRunBellLabel((job.result || null) as Record<string, unknown> | null)
+        : null;
+    return quick ? (core ? `${quick} · ${core}` : quick) : core;
+}
+
+function jobOutcomeSummaryBase(job: Job): string | null {
     if (job.status !== 'succeeded') return null;
     const r = (job.result || {}) as Record<string, unknown>;
 

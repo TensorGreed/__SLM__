@@ -13,6 +13,8 @@ import { useNavigate, useOutletContext } from 'react-router-dom';
 
 import type { CoachStage } from '../api/coach';
 import { fetchEvalSummary, type EvalSummary } from '../api/evalSummary';
+import { fetchQuickCpuRunPlan, type QuickCpuRunPlan } from '../api/quickCpuRun';
+import { quickRunEstimateText } from '../components/training/quickCpuRun';
 import { latestRunText } from './overviewText';
 import api from '../api/client';
 import CoachNotices from '../components/coach/CoachNotices';
@@ -58,6 +60,8 @@ export default function ProjectOverviewPage() {
     const [summaryLoaded, setSummaryLoaded] = useState(false);
     const [exportsLoaded, setExportsLoaded] = useState(false);
     const [planOpen, setPlanOpen] = useState(false);
+    // Phase 7l: at the Train step on a server without CUDA, the next step also offers the quick real run on CPU.
+    const [quickPlan, setQuickPlan] = useState<QuickCpuRunPlan | null>(null);
 
     const currentStage = pipelineStatus?.current_stage || project.pipeline_stage || 'ingestion';
     const stageIndex = getPipelineStageIndex(currentStage);
@@ -74,6 +78,20 @@ export default function ProjectOverviewPage() {
             .catch(() => { if (!cancelled) { setExports([]); setExportsLoaded(true); } });
         return () => { cancelled = true; };
     }, [projectId, currentStage]);
+
+    const atTrainStep = currentStage === 'training';
+    useEffect(() => {
+        if (!atTrainStep) {
+            setQuickPlan(null);
+            return undefined;
+        }
+        let cancelled = false;
+        fetchQuickCpuRunPlan(projectId, project.base_model_name || '')
+            .then((plan) => { if (!cancelled) setQuickPlan(plan); })
+            .catch(() => { if (!cancelled) setQuickPlan(null); });
+        return () => { cancelled = true; };
+    }, [projectId, atTrainStep, project.base_model_name]);
+    const showQuickRun = atTrainStep && !!quickPlan && !quickPlan.cuda_available && quickPlan.torch_available;
 
     const shipped = useMemo(() => {
         const done = exports.filter((e) => e.status === 'completed');
@@ -109,6 +127,20 @@ export default function ProjectOverviewPage() {
                     >
                         {next.title}
                     </button>
+                    {showQuickRun && quickPlan && (
+                        <p className="u-meta u-m0" data-testid="overview-quick-cpu-run">
+                            No GPU here?{' '}
+                            <button
+                                type="button"
+                                className="btn btn-link"
+                                onClick={() => navigate(stagePath(projectId, 'training'))}
+                                data-testid="overview-quick-cpu-run-link"
+                            >
+                                Try a quick real run on CPU
+                            </button>{' '}
+                            ({quickPlan.max_steps} steps, then base vs fine-tuned on {quickPlan.scored_rows} test rows; {quickRunEstimateText(quickPlan.estimate_minutes)}).
+                        </p>
+                    )}
                 </div>
             </section>
 

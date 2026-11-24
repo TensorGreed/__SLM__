@@ -275,7 +275,9 @@ isolated stack — setup in `agent-notes/testing.md`.
 - Real training needs Redis + a Celery worker: the default `TRAINING_BACKEND=external` dispatches
   through `builtin.external_celery` (`cd backend && celery -A app.worker.celery_app worker
   --loglevel=INFO --pool=threads --concurrency=2`); without a worker a run stays queued.
-  `TRAINING_BACKEND=simulate` (+ `ALLOW_SIMULATED_TRAINING=true`) needs neither.
+  `TRAINING_BACKEND=simulate` (+ `ALLOW_SIMULATED_TRAINING=true`) needs neither (loss curve only, no weights).
+  `TRAINING_BACKEND=local` (`builtin.local_process`, opt-in, phase 7l) trains for real inside the backend
+  process with no Redis / worker: one run at a time, a restart or `--reload` stops it (`agent-notes/training.md`).
 - Start the frontend: `cd frontend && npm run dev` (default port 5173). Node `^20.19` or `>=22.12`
   (Vite 7's `engines`; CI uses Node 20).
 - There is no `Justfile`; the root `package.json` only holds the Playwright scripts.

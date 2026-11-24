@@ -17,13 +17,13 @@ This repository contains the FastAPI backend and React frontend.
 
 ## Quick Start (Local Dev)
 
-This path gets a fresh clone to a completed (simulated) training run with a loss curve in about ten minutes on a laptop, no GPU, no Redis. The full docs live in [`slm-docs/`](./slm-docs/docs/getting-started/quickstart.md) (run them locally with `cd slm-docs && npm install && npm run start`, then open `http://localhost:3001`).
+This path gets a fresh clone to a real fine-tune and its before/after verdict on CPU, no GPU, no Redis: the installs take most of the time, and the quick run itself took 3.1 minutes from a fresh project to the verdict on our test machine (a few minutes more on a typical laptop). The full docs live in [`slm-docs/`](./slm-docs/docs/getting-started/quickstart.md) (run them locally with `cd slm-docs && npm install && npm run start`, then open `http://localhost:3001`).
 
 ### Prerequisites
 
 - Python 3.11+ (CI runs 3.12). On Ubuntu the binary is `python3`.
 - Node.js 20.19+ or 22.12+ (Vite 7 requires one of these)
-- For **real** training only: Redis plus a Celery worker (step 3) and, for anything but tiny models, an NVIDIA GPU. The no-GPU block in step 1 needs neither.
+- For full-size real training: Redis plus a Celery worker (step 3) and, for anything but tiny models, an NVIDIA GPU. The no-GPU block in step 1 (the local runtime) needs neither.
 
 ### 1. Install and configure the backend
 
@@ -38,15 +38,15 @@ cp .env.example .env                # the backend reads backend/.env (run it fro
 
 `.env.example` sets `AUTH_BOOTSTRAP_API_KEY`, which makes `admin` an admin. Without a `.env`, `admin` is created as an engineer with no project access.
 
-> **No GPU, no Redis? Use simulated training.** The defaults are `TRAINING_BACKEND="external"` (real training through a Celery worker) and `ALLOW_SIMULATED_TRAINING=false`, so without a worker a run stays queued. To try the whole flow without a GPU or Redis, set these two lines in `backend/.env`:
+> **No GPU, no Redis? Use the local runtime.** The default `TRAINING_BACKEND="external"` trains through a Celery worker, so without one a run stays queued. To train for real without a GPU or Redis, set one line in `backend/.env`:
 >
 > ```bash
-> sed -i.bak 's/^TRAINING_BACKEND=.*/TRAINING_BACKEND="simulate"/; s/^ALLOW_SIMULATED_TRAINING=.*/ALLOW_SIMULATED_TRAINING=true/' .env && rm .env.bak
+> sed -i.bak 's/^TRAINING_BACKEND=.*/TRAINING_BACKEND="local"/' .env && rm .env.bak
 > ```
 >
-> (`-i.bak` works with both GNU and macOS sed. Or edit the two lines by hand: `TRAINING_BACKEND="simulate"` and `ALLOW_SIMULATED_TRAINING=true`.)
+> (`-i.bak` works with both GNU and macOS sed. Or edit the line by hand: `TRAINING_BACKEND="local"`.) The backend then runs training itself, one run at a time, and **Train** shows a **Quick real run (CPU)** card when it finds no CUDA: 60 LoRA steps on a small base model, then the automatic check scores the base model and the fine-tune on the test split. Measured on the Support FAQ demo (SmolLM2-135M, 21 test rows, CPU only, 8 threads): 3.1 minutes from a fresh project to the verdict. It is a real before/after on a small set: it shows the direction, and the Verdict card says what that many rows can detect. A backend restart (including `--reload` picking up a file change) stops a local run. Skip step 3 (Celery) in this mode.
 >
-> A simulated run walks the real pipeline and draws a loss curve, but it trains no weights: it is **not evaluated** against the base model, so there is no verdict on Results. Skip step 3 (Celery) in this mode.
+> Only want to look around? `TRAINING_BACKEND="simulate"` plus `ALLOW_SIMULATED_TRAINING=true` walks the pipeline and draws a loss curve, but trains no weights and gets no verdict.
 
 ### 2. Create the database and start the backend
 
@@ -62,7 +62,7 @@ Do not run `alembic upgrade head` on a DB that was never stamped: some early mig
 
 ### 3. Worker (Celery) — real training only
 
-Skip this in simulate mode. Real training (the default `TRAINING_BACKEND=external`), compression and remote imports need Redis and a worker in another terminal, from the repo root:
+Skip this with the local runtime or in simulate mode. Real training through the default `TRAINING_BACKEND=external`, compression and remote imports need Redis and a worker in another terminal, from the repo root:
 
 ```bash
 cd backend
@@ -99,8 +99,8 @@ Use `--strictPort`: without it, Vite silently moves to the next free port when t
 
 1. Open `http://localhost:5173` and sign in (auth is on by default, `AUTH_ENABLED=true`): username `admin`, password the `API_KEY` from `backend/.env` (default `sk-mock-admin-key`). If OIDC is configured, use **Sign in with SSO** instead.
 2. On the project list, find the **Demo · Support FAQ** starter and click **Open demo**. It creates a project with a CSV of support Q&A rows, a hand-labelled answer key and prepared splits.
-3. On the project's **Overview**, follow the next step **Run and monitor training**, then on **Train** click **Train** and **Launch** in the confirmation dialog.
-4. In simulate mode the run completes in under a minute with a loss curve on the **Train** page. With a real backend, the automatic lift check then scores the run against its base model, and **Results** → **Verdict** says whether it beat the base model and whether the change is more than noise.
+3. On the project's **Overview**, follow the next step **Run and monitor training**, then on **Train** click **Train** and **Launch** in the confirmation dialog. With the local runtime and no GPU, use the **Quick real run (CPU)** card above the form instead (Overview links it too): **Start quick run**, then **Launch**.
+4. A quick CPU run finishes in a few minutes, and the bell then shows the lift check ("Quick run (60 steps on CPU)"). In simulate mode the run completes in under a minute with a loss curve on the **Train** page and no verdict. With a real backend, the automatic lift check then scores the run against its base model, and **Results** → **Verdict** says whether it beat the base model and whether the change is more than noise.
 
    A real verdict looks like this (an NTSB accident-report narrative-to-JSON extractor: 3 seeds, 1,234 test reports):
 
@@ -637,7 +637,7 @@ Common backend env vars (see `backend/.env.example`):
 
 ### Training runtime
 
-- `TRAINING_BACKEND` (`external`, the default: real training through Celery; or `simulate`: no GPU / Redis, loss curve only, not evaluated)
+- `TRAINING_BACKEND` (`external`, the default: real training through Celery; `local`: real training inside the backend process, no Redis / worker, one run at a time; or `simulate`: loss curve only, not evaluated)
 - `ALLOW_SIMULATED_TRAINING` (default `false`; must be `true` for `simulate`)
 - `TRAINING_EXTERNAL_CMD`
 - `TRAINING_RUNTIME_PLUGIN_MODULES` (JSON array of Python module paths)
@@ -689,9 +689,11 @@ Runtime plugin notes:
 - Current built-ins:
   - `builtin.simulate`
   - `builtin.external_celery`
+  - `builtin.local_process` (runs `TRAINING_EXTERNAL_CMD` inside the backend process; no Redis / worker; one run at a time; a restart stops it)
 - Legacy mapping is preserved:
   - `TRAINING_BACKEND=simulate` -> `builtin.simulate`
   - `TRAINING_BACKEND=external` -> `builtin.external_celery`
+  - `TRAINING_BACKEND=local` -> `builtin.local_process`
 - Custom runtimes can be loaded with `TRAINING_RUNTIME_PLUGIN_MODULES` and should expose:
   - `register_training_runtime_plugins(register_fn)`
 

@@ -45,6 +45,7 @@ import { evaluatedOnText, intervalText, isUnproven, metricDisplayName, shortEvid
 import { sliceBreakdownOf } from './SliceBreakdownPanel';
 import { ownDecodingText } from './EvalSummaryCard';
 import { resultRunSettings, type ResultRunSettings } from './evalRunPayload';
+import { quickRunNoteText, type QuickRunInfo } from '../training/quickCpuRun';
 import {
     excludedRowsText,
     isOtherModelResult,
@@ -278,6 +279,8 @@ interface VerdictCardProps {
     /** Phase 7k: the run is a seed-group leader — its seed runs' ids (empty when not known yet); null / absent
      *  for any other run. A leader is never trained itself: its score is the mean over its seeds. */
     seedRuns?: number[] | null;
+    /** Phase 7l: the run was made by the quick CPU preset (``quickRunInfo(run.config)``); null / absent otherwise. */
+    quickRun?: QuickRunInfo | null;
 }
 
 const GATE_BADGE: Record<VerdictGateStatus, { label: string; className: string }> = {
@@ -310,9 +313,11 @@ interface LiftLineProps {
     fetchLift: LiftFetcher;
     fetchResults: ResultsFetcher;
     onOpenDetails?: () => void;
+    /** Phase 7l: a quick CPU run -- the note + the sizing line on the built-in test examples' line. */
+    quickRun?: QuickRunInfo | null;
 }
 
-function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refreshToken, results, allResults = [], fetchLift, fetchResults, onOpenDetails }: LiftLineProps) {
+function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refreshToken, results, allResults = [], fetchLift, fetchResults, onOpenDetails, quickRun = null }: LiftLineProps) {
     // The answer for one request (run, set, refresh); a newer request shows "loading" until it lands.
     const token = `${projectId}|${experimentId}|${liftKey}|${baseKey ?? ''}|${String(refreshToken)}`;
     const [loaded, setLoaded] = useState<{ token: string; summary: SftLiftSummary | null; error: boolean } | null>(null);
@@ -400,6 +405,11 @@ function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refre
     const notLikeForLike = baseSettings && tunedSettings && settingsDiffer(baseSettings, tunedSettings);
     const barText = baseBarText(summary.baseline?.decoding_bar, row?.metric_id);
     const gates = Array.isArray(summary.gate_status) ? summary.gate_status : [];
+    // Phase 7l: a quick CPU run's line on the built-in test examples says what it is (rows, tokens) and always
+    // shows what that many rows can detect; the verdict wording itself still comes only from the paired evidence.
+    const quickNote = quickRun && !cross && !liftKey
+        ? quickRunNoteText(quickRun, tunedSettings?.rowsAnswered ?? evidence?.n ?? null, tunedSettings?.tokens ?? null)
+        : null;
     const regressed = gates.filter((g) => g.status === 'regressed').length;
     const stillFailing = gates.filter((g) => g.status === 'still_failing').length;
     return (
@@ -434,6 +444,11 @@ function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refre
                     </>
                 )}
             </div>
+            {quickNote && (
+                <div className="u-meta" data-testid={`verdict-lift-${testKey}-quick-run`}>
+                    <strong>Quick run:</strong> {quickNote}
+                </div>
+            )}
             {barText && (
                 <div className="u-meta" data-testid={`verdict-lift-${testKey}-base-bar`} data-chosen={summary.baseline?.decoding_bar?.chosen}>
                     {barText}
@@ -464,6 +479,9 @@ function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refre
                         <span data-testid={`verdict-lift-${testKey}-interval`}> · {intervalText(evidence)}</span>
                     )}
                 </div>
+            )}
+            {quickNote && evidence?.sizing?.line && (
+                <div className="u-meta" data-testid={`verdict-lift-${testKey}-sizing`}>{evidence.sizing.line}</div>
             )}
             {(regressed > 0 || stillFailing > 0) && (
                 <div className="verdict-card__tone--bad" data-testid={`verdict-lift-${testKey}-gates`}>
@@ -516,6 +534,7 @@ export default function VerdictCard({
     baseModel = null,
     refreshKey = '',
     seedRuns = null,
+    quickRun = null,
 }: VerdictCardProps) {
     const perSet = verdictResultsPerSet(results);
     const shown = perSet.filter((r) => !isStringMatchAside(r, perSet));
@@ -645,6 +664,7 @@ export default function VerdictCard({
                             fetchLift={fetchLift}
                             fetchResults={fetchResults}
                             onOpenDetails={onOpenDetails}
+                            quickRun={quickRun}
                         />
                     ))}
                     {crossPairs.map(([key, baseKey]) => (

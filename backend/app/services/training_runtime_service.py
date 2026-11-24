@@ -25,9 +25,12 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 
 LEGACY_SIMULATE_BACKEND = "simulate"
 LEGACY_EXTERNAL_BACKEND = "external"
+LEGACY_LOCAL_BACKEND = "local"
 
 BUILTIN_SIMULATE_RUNTIME_ID = "builtin.simulate"
 BUILTIN_EXTERNAL_CELERY_RUNTIME_ID = "builtin.external_celery"
+# Opt-in: real training spawned by the API process itself (no Redis / Celery). ``training_local_runtime``.
+BUILTIN_LOCAL_PROCESS_RUNTIME_ID = "builtin.local_process"
 
 SUPPORTED_RUNTIME_MODALITIES: tuple[str, ...] = (
     "text",
@@ -108,6 +111,7 @@ _registration_source_context: str | None = None
 _LEGACY_RUNTIME_ALIASES = {
     LEGACY_SIMULATE_BACKEND: BUILTIN_SIMULATE_RUNTIME_ID,
     LEGACY_EXTERNAL_BACKEND: BUILTIN_EXTERNAL_CELERY_RUNTIME_ID,
+    LEGACY_LOCAL_BACKEND: BUILTIN_LOCAL_PROCESS_RUNTIME_ID,
 }
 
 
@@ -288,11 +292,11 @@ def _validate_builtin_external_celery() -> list[str]:
     return errors
 
 
-async def _start_builtin_external_celery(ctx: TrainingRuntimeStartContext) -> TrainingRuntimeStartResult:
+def _render_training_command(ctx: TrainingRuntimeStartContext) -> tuple[str, str | None]:
+    """``TRAINING_EXTERNAL_CMD`` rendered for one run (+ a note when the python launcher was resolved)."""
     command_template = settings.TRAINING_EXTERNAL_CMD.strip()
     if not command_template:
-        raise ValueError("TRAINING_EXTERNAL_CMD is required when TRAINING_BACKEND=external")
-
+        raise ValueError("TRAINING_EXTERNAL_CMD is required for a real training runtime")
     output_dir = ctx.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     external_command = _render_external_command(
@@ -310,7 +314,16 @@ async def _start_builtin_external_celery(ctx: TrainingRuntimeStartContext) -> Tr
             "val_file": str(ctx.val_file),
         },
     )
-    external_command, command_note = _normalize_external_python_command(external_command)
+    return _normalize_external_python_command(external_command)
+
+
+async def _start_builtin_external_celery(ctx: TrainingRuntimeStartContext) -> TrainingRuntimeStartResult:
+    command_template = settings.TRAINING_EXTERNAL_CMD.strip()
+    if not command_template:
+        raise ValueError("TRAINING_EXTERNAL_CMD is required when TRAINING_BACKEND=external")
+
+    output_dir = ctx.output_dir
+    external_command, command_note = _render_training_command(ctx)
 
     from app.services.training_time_limit_service import resolve_training_timeout
     from app.worker import celery_app
@@ -345,6 +358,52 @@ async def _start_builtin_external_celery(ctx: TrainingRuntimeStartContext) -> Tr
     return TrainingRuntimeStartResult(
         message="External training command started.",
         task_id=task.id,
+        runtime_updates=updates,
+    )
+
+
+def _validate_builtin_local_process() -> list[str]:
+    from app.services.training_local_runtime import local_runtime_validation_errors
+
+    return local_runtime_validation_errors()
+
+
+async def _start_builtin_local_process(ctx: TrainingRuntimeStartContext) -> TrainingRuntimeStartResult:
+    """Spawn the training command from this (API) process: no Redis, no Celery worker."""
+    from app.services.training_local_runtime import LOCAL_RUNTIME_KIND, launch_local_training
+    from app.services.training_time_limit_service import resolve_training_timeout
+
+    output_dir = ctx.output_dir
+    command, command_note = _render_training_command(ctx)
+    limit_seconds, limit_source = resolve_training_timeout(dict(ctx.config or {}))
+    log_path = str(output_dir / "external_training.log")
+    local_task_id = launch_local_training(
+        experiment_id=ctx.experiment_id,
+        command=command,
+        log_path=log_path,
+        output_dir=str(output_dir),
+        timeout_seconds=limit_seconds,
+        timeout_source=limit_source,
+    )
+    updates: dict[str, Any] = {
+        # ``external``: every real-run path (status reconcile, resume, failure reasons, lift check)
+        # treats it as the real run it is; ``runtime_kind`` says where it runs.
+        "backend": LEGACY_EXTERNAL_BACKEND,
+        "runtime_kind": LOCAL_RUNTIME_KIND,
+        "command": command,
+        "log_path": log_path,
+        "config_path": str(ctx.config_path),
+        "train_file": str(ctx.train_file),
+        "val_file": str(ctx.val_file),
+        "local_task_id": local_task_id,
+        "training_timeout_seconds": limit_seconds,
+        "training_timeout_source": limit_source,
+    }
+    if command_note:
+        updates["command_note"] = command_note
+    return TrainingRuntimeStartResult(
+        message="Training started on this machine (local runtime).",
+        task_id=None,
         runtime_updates=updates,
     )
 
@@ -440,6 +499,24 @@ def _ensure_plugins_loaded() -> None:
             required_dependencies=["torch", "transformers", "datasets", "accelerate"],
             supported_modalities=["text", "vision_language", "audio_text", "multimodal"],
             supports_task_tracking=True,
+            supports_cancellation=True,
+            is_builtin=True,
+            source_module="builtin",
+        )
+        register_training_runtime_plugin(
+            runtime_id=BUILTIN_LOCAL_PROCESS_RUNTIME_ID,
+            label="Local process (no worker)",
+            description=(
+                "Runs the training command from the API process itself: no Redis, no Celery worker. "
+                "One run at a time; a server restart stops the run. Opt in with TRAINING_BACKEND=local "
+                "or a run's training_runtime_id."
+            ),
+            execution_backend="local",
+            validate=_validate_builtin_local_process,
+            start=_start_builtin_local_process,
+            required_dependencies=["torch", "transformers", "datasets", "accelerate"],
+            supported_modalities=["text", "vision_language", "audio_text", "multimodal"],
+            supports_task_tracking=False,
             supports_cancellation=True,
             is_builtin=True,
             source_module="builtin",

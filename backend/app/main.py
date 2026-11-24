@@ -355,6 +355,22 @@ async def lifespan(app: FastAPI):
             f"[startup] stuck-RUNNING reconciliation skipped: {exc!r}",
             flush=True,
         )
+    # Phase 7l: a local-runtime run (``builtin.local_process``) belongs to the API
+    # process that started it; after a restart nobody follows it. Stop its
+    # train.py and mark it FAILED with a reason (other runtimes untouched).
+    try:
+        from app.services.training_local_runtime import sweep_orphaned_local_runs
+
+        async with async_session_factory() as db:
+            orphaned = await sweep_orphaned_local_runs(db)
+            if orphaned:
+                print(
+                    f"[startup] stopped {len(orphaned)} orphaned local training run(s): "
+                    f"{[r['experiment_id'] for r in orphaned]}",
+                    flush=True,
+                )
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"[startup] local-run sweep skipped: {exc!r}", flush=True)
     # Hardening Phase H1 — sweep orphaned background-jobs from a
     # previous process. The asyncio runner doesn't survive a restart,
     # so leaving Job rows in QUEUED/RUNNING means the notification

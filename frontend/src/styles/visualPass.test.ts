@@ -103,6 +103,8 @@ export const CLEAN_FILES = [
     'components/training/TokenLengthDistributionPanel.tsx',
     'components/training/TokenizationPanel.tsx',
     'components/training/TrainForm.tsx',
+    'components/training/QuickCpuRunCard.tsx',
+    'components/training/quickCpuRun.ts',
     'components/training/TrainingConfigGapsPanel.tsx',
     'components/training/TrainingPanel.tsx',
     'components/training/TrainingRunsList.tsx',

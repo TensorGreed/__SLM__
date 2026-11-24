@@ -62,6 +62,7 @@ import HowItsScoredCard, { HOW_SCORED_SETTINGS_ID } from './HowItsScoredCard';
 import { isStringMatchAside, liftKeys, scoreOfRecord, scoreSummaryText, seedGroupRuns, scoreToneClass, scoreValueText, verdictResultsPerSet, type VerdictResultLike } from './verdictScore';
 import { formatMetricValue } from './metricVocabulary';
 import { createSharedLiftFetch } from '../../api/sftLift';
+import { quickRunInfo } from '../training/quickCpuRun';
 
 
 /** Results workflows (Epic U phase U3). ``null`` = the one-page layout. */
@@ -1066,6 +1067,7 @@ export default function EvalPanel({ projectId, onNextStep, workflow, openSection
                     baseModel={(selectedRun as { base_model?: string | null } | null)?.base_model ?? null}
                     refreshKey={evalJobsDoneKey}
                     seedRuns={seedGroupRuns(selectedRun as { config?: Record<string, unknown> | null } | null)}
+                    quickRun={quickRunInfo((selectedRun as { config?: Record<string, unknown> | null } | null)?.config)}
                     safetyRisk={scorecard?.overall_risk ?? null}
                     onOpenDetails={() => setLocalOpen((prev) => ({ id: 'verdict-details', nonce: (prev?.nonce ?? 0) + 1 }))}
                     slicesHref={resultsPath(projectId, 'failures', 'open=failures-tools')}

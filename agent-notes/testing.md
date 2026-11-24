@@ -56,6 +56,14 @@ Split out of CLAUDE.md (which keeps the commands and the hard rules).
   → `passages_vs_finetune` readable. The job env sets
   `BREWSLM_TEMPLATE_SYNTH=1 EVAL_JUDGE_BACKEND=template`, so the support-faq
   test's headline is `judge_correct` there (it accepts f1 or judge_correct).
+  **No-Redis local-runtime gate** (same file, `LocalRuntimeQuickRunTests`, phase 7l):
+  boot the backend with `TRAINING_BACKEND=local` (no Redis, no Celery) and CUDA hidden, set
+  `BREWSLM_REAL_TRAINING_LOCAL=1` + the base URL; it runs the "Quick real run (CPU)" preset
+  (60 steps, `builtin.local_process`) from a fresh project to the lift summary and prints the
+  wall time. On such a stack the two worker-stack classes skip, and on a worker stack this one
+  skips, so CI's `real-training` job is unchanged. Not in CI (local, by hand): e.g.
+  `CUDA_VISIBLE_DEVICES="" BREWSLM_REAL_TRAINING_BASE_URL=http://localhost:6551
+  BREWSLM_REAL_TRAINING_LOCAL=1 pytest -s tests/test_real_training_path.py`.
   **Template backend** (`synth_backends/template.py`): deterministic stand-in
   for a generation / judge model — pairs lifted from passage sentences,
   verdicts by token overlap; registered LAST and available only with

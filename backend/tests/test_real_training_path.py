@@ -14,6 +14,14 @@ file skips, so the per-file CI loop and local pytest ignore it. CI's
 runs this file. It is a path-integrity gate: the lift may go either way on
 CPU in one epoch; what must hold is that the run trains, the model is written,
 the lift check runs and the summary can say which way it went.
+
+Phase 7l: ``LocalRuntimeQuickRunTests`` is the no-Redis variant. Boot the
+backend with ``TRAINING_BACKEND=local`` (no Redis, no Celery worker) and set
+``BREWSLM_REAL_TRAINING_LOCAL=1``: it drives the "Quick real run (CPU)" preset
+(60 steps, LoRA, the in-process ``builtin.local_process`` runtime) from a fresh
+project to the lift summary and prints the wall time. The two worker-stack
+classes skip on such a stack (they assert the Celery runtime), and the local
+class skips on a worker stack, so CI's ``real-training`` job is unchanged.
 """
 
 from __future__ import annotations
@@ -30,6 +38,8 @@ BASE_URL = os.environ.get("BREWSLM_REAL_TRAINING_BASE_URL", "").rstrip("/")
 BASE_MODEL = os.environ.get("BREWSLM_REAL_TRAIN_MODEL", "HuggingFaceTB/SmolLM2-135M-Instruct")
 TRAIN_TIMEOUT_S = int(os.environ.get("BREWSLM_REAL_TRAINING_TIMEOUT_S", "2400"))
 LIFT_TIMEOUT_S = int(os.environ.get("BREWSLM_REAL_TRAINING_LIFT_TIMEOUT_S", "1500"))
+LOCAL_STACK = os.environ.get("BREWSLM_REAL_TRAINING_LOCAL", "").strip() == "1"
+WORKER_STACK = bool(BASE_URL) and not LOCAL_STACK
 
 
 def _wait(predicate, timeout_s: float, every_s: float = 5.0, what: str = "condition"):
@@ -43,7 +53,7 @@ def _wait(predicate, timeout_s: float, every_s: float = 5.0, what: str = "condit
     raise AssertionError(f"timed out after {timeout_s}s waiting for {what}; last={last!r}")
 
 
-@unittest.skipUnless(BASE_URL, "BREWSLM_REAL_TRAINING_BASE_URL not set (live stack needed)")
+@unittest.skipUnless(WORKER_STACK, "BREWSLM_REAL_TRAINING_BASE_URL not set (live worker stack needed)")
 class RealTrainingPathTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -165,6 +175,124 @@ class RealTrainingPathTests(unittest.TestCase):
             f"{head['trained_value']:.3f} ({summary['verdict']}, {summary['evidence']['verdict']})"
         )
 
+# ── Phase 7l: the quick CPU run on the local runtime (no Redis, no worker) ─
+
+# What the Train page's "Quick real run (CPU)" card lays over the form body
+# (frontend/src/components/training/quickCpuRun.ts, QUICK_CPU_PRESET).
+QUICK_CPU_PRESET = {
+    "run_preset": "quick_cpu",
+    "max_steps": 60,
+    "use_lora": True,
+    "optimizer": "adamw_torch",
+    "training_runtime_id": "builtin.local_process",
+    "auto_lift_max_new_tokens": "auto",
+}
+
+
+@unittest.skipUnless(BASE_URL and LOCAL_STACK, "BREWSLM_REAL_TRAINING_BASE_URL + BREWSLM_REAL_TRAINING_LOCAL=1 not set")
+class LocalRuntimeQuickRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.http = httpx.Client(base_url=BASE_URL, timeout=120.0)
+        cls.http.get("/api/health").raise_for_status()
+        token = os.environ.get("BREWSLM_REAL_TRAINING_TOKEN")
+        if token:
+            cls.http.headers["Authorization"] = f"Bearer {token}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.http.close()
+
+    def _json(self, resp: httpx.Response) -> dict:
+        self.assertLess(resp.status_code, 300, f"{resp.request.method} {resp.request.url} → {resp.status_code}: {resp.text[:800]}")
+        return resp.json()
+
+    def test_quick_cpu_run_trains_in_process_and_gets_a_lift_check(self):
+        t0 = time.monotonic()
+        project = self._json(self.http.post("/api/projects", json={
+            "name": f"quick-cpu-run-{int(time.time())}", "description": "Phase 7l local-runtime gate",
+        }))
+        pid = project["id"]
+        sample = self._json(self.http.post(
+            f"/api/projects/{pid}/quickstart/import-sample", json={"slug": "support-faq"}
+        ))["summary"]
+
+        plan = self._json(self.http.get(f"/api/projects/{pid}/training/quick-cpu-run", params={"base_model": BASE_MODEL}))
+        self.assertFalse(plan["cuda_available"], "run this gate with CUDA hidden (CUDA_VISIBLE_DEVICES='')")
+        self.assertTrue(plan["torch_available"])
+        self.assertFalse(plan["too_large"], plan)
+        self.assertEqual(plan["max_steps"], 60)
+        self.assertGreaterEqual(plan["max_new_tokens"], 64)
+        self.assertLessEqual(plan["max_new_tokens"], 256)
+        print(f"[quick-cpu] plan: {plan['scored_rows']} rows, max {plan['max_new_tokens']} new tokens, "
+              f"estimate {plan['estimate_minutes']}", flush=True)
+
+        exp = self._json(self.http.post(f"/api/projects/{pid}/training/experiments", json={
+            "name": "quick-cpu · local runtime", "config": {"base_model": BASE_MODEL, **QUICK_CPU_PRESET},
+        }))
+        exp_id = exp["id"]
+        start = self._json(self.http.post(f"/api/projects/{pid}/training/experiments/{exp_id}/start"))
+        self.assertEqual(start.get("status"), "running", start)
+        self.assertEqual(start.get("runtime_id"), "builtin.local_process", start)
+        t_started = time.monotonic()
+
+        def _experiment():
+            rows = self._json(self.http.get(f"/api/projects/{pid}/training/experiments"))
+            row = next(r for r in rows if r["id"] == exp_id)
+            return row if row["status"].lower() in {"completed", "failed", "cancelled"} else None
+
+        final = _wait(_experiment, TRAIN_TIMEOUT_S, every_s=3.0, what="the quick run to finish")
+        t_trained = time.monotonic()
+        print(f"[quick-cpu] training finished in {t_trained - t_started:.0f}s", flush=True)
+        if final["status"].lower() != "completed":
+            log = Path(str(final.get("output_dir") or "")) / "external_training.log"
+            tail = log.read_text(encoding="utf-8", errors="replace")[-3000:] if log.exists() else ""
+            self.fail(f"quick run ended {final['status']}: {tail or final}")
+
+        output_dir = Path(str(final["output_dir"]))
+        weights = [p.name for p in (output_dir / "model").iterdir()] if (output_dir / "model").is_dir() else []
+        self.assertTrue(any(n.endswith((".safetensors", ".bin")) for n in weights), f"no weights: {weights}")
+        report = json.loads((output_dir / "training_report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report.get("max_steps"), 60)
+        self.assertEqual((report.get("runtime_environment") or {}).get("max_steps"), 60)
+
+        def _jobs():
+            jobs = self._json(self.http.get("/api/jobs/active", params={"include_recently_completed": "true", "limit": 50}))["jobs"]
+            mine = [j for j in jobs if j.get("project_id") == pid]
+            watcher = next((j for j in mine if j["kind"] == "training_start"), None)
+            lift = next((j for j in mine if j["kind"] == "post_training_lift_eval"), None)
+            for job in (watcher, lift):
+                if job and job["status"] in {"failed", "cancelled"}:
+                    raise AssertionError(f"{job['kind']} Job {job['status']}: {job.get('error')}")
+            if watcher and watcher["status"] == "succeeded" and lift and lift["status"] == "succeeded":
+                return {"watcher": watcher, "lift": lift}
+            return None
+
+        jobs = _wait(_jobs, LIFT_TIMEOUT_S, every_s=3.0, what="the lift check to finish")
+        t_lifted = time.monotonic()
+        watcher_result = jobs["watcher"].get("result") or {}
+        self.assertEqual(watcher_result.get("run_preset"), "quick_cpu", watcher_result)
+        lift_result = jobs["lift"].get("result") or {}
+        self.assertEqual(lift_result.get("lift_status"), "ok", lift_result)
+        self.assertEqual(lift_result.get("run_preset"), "quick_cpu", lift_result)
+        self.assertEqual(lift_result.get("max_new_tokens_source"), "run_auto", lift_result)
+        self.assertEqual(lift_result.get("max_new_tokens"), plan["max_new_tokens"], lift_result)
+
+        summary = self._json(self.http.get(f"/api/projects/{pid}/evaluation/summary", params={"experiment_id": exp_id}))
+        self.assertIn(summary["verdict"], {"better", "worse", "same"}, summary)
+        self.assertIsNotNone(summary.get("evidence"), "no row evidence")
+        self.assertEqual(summary["evidence"]["n"], plan["scored_rows"])
+        head = summary["headline"]
+        total = t_lifted - t0
+        print(
+            f"[quick-cpu] lift check finished {t_lifted - t_trained:.0f}s after training; "
+            f"project → verdict {total:.0f}s ({total / 60:.1f} min) on {sample['prepared_test_rows']} test rows. "
+            f"run #{exp_id}: {head['metric_id']} {head['baseline_value']:.3f} → {head['trained_value']:.3f} "
+            f"({summary['verdict']}, {summary['evidence']['verdict']})",
+            flush=True,
+        )
+
+
 # ── Documents project: the pre-training gate on the real stack ───────────
 
 
@@ -197,7 +325,7 @@ def _statute_html(sections: int = 30) -> str:
     return "<html><body><h1>Synthetic Information Act</h1>" + "".join(paras) + "</body></html>"
 
 
-@unittest.skipUnless(BASE_URL, "BREWSLM_REAL_TRAINING_BASE_URL not set (live stack needed)")
+@unittest.skipUnless(WORKER_STACK, "BREWSLM_REAL_TRAINING_BASE_URL not set (live worker stack needed)")
 class DocumentsProjectGateTests(unittest.TestCase):
     """documents → Q&A flow → the pre-training gate (base model with and
     without the passages, judged) → stop or train → lift check. Generation

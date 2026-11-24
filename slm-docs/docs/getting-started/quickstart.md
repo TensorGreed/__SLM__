@@ -5,7 +5,7 @@ title: Quickstart
 
 # Quickstart
 
-About ten minutes from `git clone` to a completed training run with a loss curve, most of it installs. This path needs no GPU and no Redis: it uses **simulated training** on the bundled **Demo · Support FAQ** starter. For real training, see [Real training](#real-training) at the end.
+From `git clone` to a real fine-tune and its before/after verdict, with no GPU and no Redis: most of the time is installs. This path uses the **local runtime** and the **Quick real run (CPU)** on the bundled **Demo · Support FAQ** starter; the quick run itself took 3.1 minutes from a fresh project to the verdict on our test machine (expect a few more on a laptop). For full-size training on a GPU, see [Real training](#real-training) at the end.
 
 ## Prerequisites
 
@@ -25,17 +25,19 @@ cp .env.example .env
 
 The backend reads `backend/.env` (start it from `backend/`). `.env.example` sets `AUTH_BOOTSTRAP_API_KEY`, which gives the `admin` login admin rights; without a `.env`, `admin` is created as an engineer with **no project access** and you are stuck after login.
 
-### No GPU, no Redis: turn on simulated training
+### No GPU, no Redis: turn on the local runtime
 
-The defaults are **not** simulated: `TRAINING_BACKEND="external"` runs real training through a Celery worker, and `ALLOW_SIMULATED_TRAINING=false`. Without a worker, a run stays queued. For this quickstart set both in `backend/.env`:
+The default `TRAINING_BACKEND="external"` trains through a Celery worker, so without one a run stays queued. For this quickstart set one line in `backend/.env`:
 
 ```sh
-sed -i.bak 's/^TRAINING_BACKEND=.*/TRAINING_BACKEND="simulate"/; s/^ALLOW_SIMULATED_TRAINING=.*/ALLOW_SIMULATED_TRAINING=true/' .env && rm .env.bak
+sed -i.bak 's/^TRAINING_BACKEND=.*/TRAINING_BACKEND="local"/' .env && rm .env.bak
 ```
 
-(`-i.bak` works with both GNU and macOS sed. Or edit the two lines by hand: `TRAINING_BACKEND="simulate"` and `ALLOW_SIMULATED_TRAINING=true`.)
+(`-i.bak` works with both GNU and macOS sed. Or edit the line by hand: `TRAINING_BACKEND="local"`.)
 
-A simulated run walks the real pipeline and draws a loss curve, but it trains **no weights**. It is not evaluated against the base model, so there is no verdict on **Results** for it.
+The backend then runs training itself (runtime `builtin.local_process`), one run at a time. It trains real weights, so the run gets the automatic before/after check. A backend restart stops a local run, and so does `uvicorn --reload` when it picks up a file change.
+
+Only want to look around? `TRAINING_BACKEND="simulate"` plus `ALLOW_SIMULATED_TRAINING=true` walks the pipeline and draws a loss curve, but trains **no weights** and gets no verdict on **Results**.
 
 ## 2. Create the database and boot the backend
 
@@ -84,8 +86,11 @@ Auth is on by default (`AUTH_ENABLED=true`). Sign in as `admin` with the `API_KE
 
 1. On the project list, find **Demo · Support FAQ** and click **Open demo**. It creates a project with a CSV of support Q&A rows, a hand-labelled answer key and prepared train / validation / test splits.
 2. On the project's **Overview**, follow the next step, **Run and monitor training**.
-3. On **Train**, keep the defaults (base model SmolLM2-135M-Instruct, one run), click **Train**, then **Launch** in the confirmation dialog. (The dialog shows cost estimates and the run page shows CUDA / bitsandbytes preflight warnings; in simulate mode they do not apply.)
-4. The run completes in under a minute. The **Train** page shows its loss curve (train and eval loss) and status **COMPLETED**.
+3. On **Train**, a machine without CUDA shows the **Quick real run (CPU)** card above the form (the Overview's next step links it too). It says what it will do (60 LoRA steps on the base model, SmolLM2-135M-Instruct here, then base vs fine-tuned on the test rows) and an estimated time. Click **Start quick run**, then **Launch** in the confirmation dialog. The form's own **Train** button is unchanged: it starts a full run with the form's settings.
+4. The run trains for about a minute and a half, then the automatic lift check scores the base model and the fine-tune on the 21 test rows (the bell reads "Quick run (60 steps on CPU)"). Measured on a fresh install: 3.1 minutes from creating the project to the verdict.
+5. **Results** → **Verdict** shows base vs fine-tuned with a "Quick run" note and the line that says what 21 rows can detect. On so few rows the change usually reads "within noise": a quick run shows the direction, not proof.
+
+In simulate mode, **Train** → **Launch** completes in under a minute with a loss curve and no verdict.
 
 A blank project (**+ New Project**) has no data yet: add some on **Data** (upload a file, import a dataset or generate examples) before Train or the Autopilot planner can run. The planner says so ("No training data yet … Add data first") with a link to **Data**.
 
@@ -129,7 +134,7 @@ This site is then at `http://localhost:3001`. The `?` icon in the app's TopBar l
 
 To train real weights and get a verdict:
 
-1. Set `TRAINING_BACKEND="external"` and `ALLOW_SIMULATED_TRAINING=false` in `backend/.env` (the `.env.example` values), and restart the backend.
+1. Set `TRAINING_BACKEND="external"` and `ALLOW_SIMULATED_TRAINING=false` in `backend/.env` (the `.env.example` values), and restart the backend. (The local runtime trains for real too, but in the backend process and one run at a time: fine for small models on CPU, not for long GPU runs.)
 2. Start Redis and a Celery worker in another terminal: `cd backend && source .venv/bin/activate && celery -A app.worker.celery_app worker --loglevel=INFO --pool=threads --concurrency=2`. `.env.example` uses Redis DB 0 (broker) and 1 (results); change the index in `REDIS_URL`, `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` if another local app uses them.
 3. A GPU is strongly recommended; a tiny base model (the demo's SmolLM2-135M) also trains on CPU, slowly.
 
@@ -140,7 +145,7 @@ When a real run finishes, the automatic lift check evaluates the base model and 
 - Cloned the repo, installed dependencies and created the database.
 - Brought up the backend and the frontend.
 - Opened a demo project with data, an answer key and prepared splits.
-- Ran a simulated training run end to end and saw its loss curve.
+- Ran a real (quick) fine-tune on CPU and got its before/after verdict.
 - Called the API and the CLI with a token.
 
 The next page narrates a real project in more detail — see **[Build your first project](first-project.md)**.
@@ -151,7 +156,9 @@ The next page narrates a real project in more detail — see **[Build your first
 |---|---|
 | `python: command not found` | Use `python3 -m venv .venv`; inside the venv, `python` works. |
 | After login you see no projects and can't create one | No `backend/.env`, so `admin` is an engineer with no project access. `cp .env.example .env` in `backend/`, restart the backend, log in again. |
-| A training run stays **queued** | The default backend is `external`, which needs Redis + a Celery worker. Start one, or switch to simulated training (step 1). |
+| A training run stays **queued** | The default backend is `external`, which needs Redis + a Celery worker. Start one, or switch to the local runtime (step 1). |
+| The Quick real run card is missing | It shows only when the backend finds no CUDA (on a GPU machine, use **Train**). With a GPU hidden on purpose, check that PyTorch is installed in the backend's venv. |
+| "Run #N is already running on this machine" | The local runtime trains one run at a time; wait for it or cancel it on **Train**. |
 | `Alembic head mismatch` on backend startup | Never-stamped DB (made by auto-create): `cd backend && alembic stamp head`. Otherwise `cd backend && alembic upgrade head`. Or move `data/slm_platform.db` aside to rebuild it (loses its data). |
 | `401 Authentication required` from curl / the CLI | Log in first (step 6) and send `Authorization: Bearer $TOKEN`; for the CLI, `./brewslm auth login --username admin --save`. |
 | The UI loads but every request fails | The Vite proxy points at the wrong backend: set `VITE_API_PROXY_TARGET` to the backend's URL and restart `npm run dev`. |

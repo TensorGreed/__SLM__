@@ -143,6 +143,39 @@ describe('ProjectOverviewPage', () => {
         expect(screen.getByText('Train')).toBeInTheDocument();
     });
 
+    it('phase 7l: at the Train step without CUDA, the next step links the quick real run on CPU', async () => {
+        const saved = { project: contextState.project, pipelineStatus: contextState.pipelineStatus };
+        contextState.project = { ...(saved.project as object), pipeline_stage: 'training', base_model_name: 'HuggingFaceTB/SmolLM2-135M-Instruct' };
+        contextState.pipelineStatus = { project_id: 31, current_stage: 'training', progress_percent: 60, stages: [] };
+        const plan = {
+            torch_available: true, cuda_available: false, max_steps: 60, scored_rows: 21,
+            estimate_minutes: { low: 4, high: 9, basis: 'estimate' },
+        };
+        const base = apiMock.get.getMockImplementation()!;
+        apiMock.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/training/quick-cpu-run') ? { data: plan } : base(url, ...rest)
+        ));
+        try {
+            const user = userEvent.setup();
+            const view = renderOverview();
+            const line = await screen.findByTestId('overview-quick-cpu-run');
+            expect(line).toHaveTextContent('No GPU here? Try a quick real run on CPU (60 steps, then base vs fine-tuned on 21 test rows; about 4–9 min on a laptop (estimate)).');
+            await user.click(screen.getByTestId('overview-quick-cpu-run-link'));
+            expect(screen.getByTestId('location')).toHaveTextContent('/project/31/train');
+            view.unmount();
+            // With CUDA the line is not shown.
+            apiMock.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+                url.endsWith('/training/quick-cpu-run') ? { data: { ...plan, cuda_available: true } } : base(url, ...rest)
+            ));
+            renderOverview();
+            await waitFor(() => expect(apiMock.get.mock.calls.filter(([u]) => String(u).endsWith('/quick-cpu-run')).length).toBeGreaterThan(1));
+            expect(screen.queryByTestId('overview-quick-cpu-run')).toBeNull();
+        } finally {
+            contextState.project = saved.project;
+            contextState.pipelineStatus = saved.pipelineStatus;
+        }
+    });
+
     it('latestRunText reads the headline kinds', () => {
         expect(latestRunText(null)).toBeNull();
         expect(latestRunText({ verdict: 'no_trained_run', experiment_id: null } as unknown as EvalSummary)).toBeNull();

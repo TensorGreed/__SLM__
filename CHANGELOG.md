@@ -1,5 +1,11 @@
 # Changelog
 
+### A real training run without a GPU or Redis (November 24, 2026)
+
+- New opt-in training runtime `builtin.local_process` (`TRAINING_BACKEND=local`, or `training_runtime_id` on one run): the backend runs the training script itself, with no Redis and no Celery worker. One local run at a time per backend; a backend restart (or `--reload`) stops it and marks it failed. The default stays `external`, and simulate stays available.
+- **Train** shows a **Quick real run (CPU)** card when the backend finds no CUDA (never on a GPU machine): 60 LoRA steps on a base model of up to 0.5B parameters, then the automatic lift check. Measured on the Support FAQ demo (SmolLM2-135M, 21 test rows, CPU only): 3.1 minutes from a fresh project to the verdict. The Overview's next step links it, the bell says "Quick run (60 steps on CPU)", and the Verdict card adds a quick-run note plus the line that says what that many rows can detect. The verdict wording itself still comes only from the paired evidence.
+- New opt-in training config keys: `max_steps` (caps the trainer), `run_preset`, and `auto_lift_max_new_tokens` (a number, or `"auto"`: the test split's longest answer, 64 to 256 tokens). `GET /api/projects/{id}/training/quick-cpu-run` returns the card's plan. Runs that don't set them store and train exactly as before.
+
 ### SQL execution match for evals (November 16, 2026)
 
 - New opt-in scoring for projects whose answers are SQL queries (**Train** → **SQL execution match**, or `PUT /api/projects/{id}/sql-execution-config`). Each eval row's predicted query and answer-key query run read-only against one or more SQLite files in the project's data directory, and the row passes only when the results match on every file. The eval reports `exec_match_rate` plus counts of left-out rows (the answer-key query failed), blocked queries, time-outs, over-cap results and refusal rows. Off by default: evals of projects that do not turn it on are unchanged.

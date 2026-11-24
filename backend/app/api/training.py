@@ -4848,7 +4848,10 @@ async def ws_training_status(
             await pubsub.unsubscribe()
             await redis_client.aclose()
 
-    log_task = asyncio.create_task(log_stream_loop())
+    # A local-runtime run (no Redis) reaches this socket through ``broadcast_event`` only.
+    from app.services.training_local_runtime import is_local_run
+
+    log_task = None if is_local_run(exp.config) else asyncio.create_task(log_stream_loop())
 
     try:
         while True:
@@ -4859,7 +4862,8 @@ async def ws_training_status(
     except Exception:
         pass
     finally:
-        log_task.cancel()
+        if log_task is not None:
+            log_task.cancel()
         unregister_websocket(experiment_id, websocket)
 
 
@@ -5152,6 +5156,25 @@ def _merge_compatibility_into_preflight(
     if metadata is not None:
         merged["target_profile_compatibility"] = metadata
     return merged
+
+
+@router.get("/quick-cpu-run")
+async def quick_cpu_run_plan(
+    project_id: int,
+    base_model: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Phase 7l: what the Train page's "Quick real run (CPU)" card shows before the run exists --
+    whether this server has CUDA (the card shows only without it), the base model's size against the
+    preset's limit, the test rows the lift check will score, its token budget (sized from the test
+    answers) and an estimated time range. Read-only; nothing is created."""
+    from app.services.quick_cpu_run_service import quick_cpu_plan
+
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(404, f"Project {project_id} not found")
+    model = (base_model or "").strip() or (project.base_model_name or "").strip() or None
+    return await asyncio.to_thread(quick_cpu_plan, project_id, model, project)
 
 
 @router.post("/experiments/preflight")
@@ -5546,6 +5569,10 @@ async def _spawn_training_watcher_job(
                 total_steps = exp.total_steps or 0
                 final_loss = exp.final_train_loss
                 saved_failure = failure_from_config(exp.config)
+                # Phase 7l: a quick CPU run says so in the bell (``run_preset`` + its step cap).
+                from app.services.post_training_eval_service import quick_run_fields
+
+                quick_run = quick_run_fields(exp)
                 # Latest checkpoint = approximate current step.
                 ckpt_result = await runner_db.execute(
                     select(Checkpoint)
@@ -5630,6 +5657,7 @@ async def _spawn_training_watcher_job(
                     "base_model": base_model,
                     "terminal_status": "completed",
                     "auto_lift_eval": auto_lift,
+                    **quick_run,
                 }
             if status == ExperimentStatus.FAILED:
                 if saved_failure:

@@ -692,6 +692,12 @@ def run_training_preflight(
         token = str(item).strip()
         if token and token not in warnings:
             warnings.append(token)
+    # Phase 7l: the quick CPU preset is for small base models only (it must stay minutes on a CPU).
+    from app.services.quick_cpu_run_service import quick_cpu_guard
+
+    quick_errors, quick_warnings = quick_cpu_guard(resolved_config, model_id)
+    errors.extend(item for item in quick_errors if item not in errors)
+    warnings.extend(item for item in quick_warnings if item not in warnings)
     for item in model_compat.get("hints", []):
         token = str(item).strip()
         if token and token not in hints:

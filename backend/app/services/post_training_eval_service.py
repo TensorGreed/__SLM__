@@ -91,12 +91,133 @@ def _baseline_scope_matches(result: EvalResult, max_samples: int | None, rows_av
     return min(recorded, rows) == min(max_samples, rows)
 
 
-def _lift_eval_limits(project: Project | None = None) -> tuple[int, int]:
+# ``auto`` lift-check token budget (phase 7l): sized from the test split's longest answer, between these.
+AUTO_TOKEN_BUDGET_FLOOR = 64
+AUTO_TOKEN_BUDGET_CAP = 256
+
+_ANSWER_KEYS = (
+    "reference", "target_text", "expected", "output", "answer", "structured_output", "completion", "response",
+    "target", "label", "json",
+)
+
+
+def _answer_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    import json
+
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def row_answer_text(row: Any) -> str:
+    """A prepared row's reference answer: the final assistant turn of a chat row (text + tool calls), else a
+    tool-call row's ``{"tool", "args"}``, else the first answer-like field. Port of the eval form's
+    ``rowAnswerText`` (``evalRunPayload.ts``); '' when the row has none."""
+    if not isinstance(row, dict):
+        return ""
+    messages = row.get("messages") if isinstance(row.get("messages"), list) else (
+        row.get("conversations") if isinstance(row.get("conversations"), list) else None
+    )
+    if messages:
+        for message in reversed(messages):
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role") or message.get("from") or "").lower()
+            if role not in {"assistant", "gpt", "model"}:
+                continue
+            content = message.get("content", message.get("value", message.get("text")))
+            if isinstance(content, list):
+                text = "".join(
+                    _answer_text(part.get("text")) if isinstance(part, dict) else _answer_text(part) for part in content
+                )
+            else:
+                text = _answer_text(content)
+            calls = _answer_text(message.get("tool_calls")) if message.get("tool_calls") is not None else ""
+            return f"{text}{calls}"
+    name = row.get("tool_name")
+    if isinstance(name, str) and name.strip():
+        args = row.get("tool_args", row.get("arguments", {}))
+        return _answer_text({"tool": name, "args": args if args is not None else {}})
+    for key in _ANSWER_KEYS:
+        text = _answer_text(row.get(key))
+        if text.strip():
+            return text
+    return ""
+
+
+def suggest_lift_max_new_tokens(chars: int | None) -> int:
+    """Tokens for answers up to ``chars`` characters (the eval form's ``suggestMaxNewTokens`` rule: ~1 token per
+    3 characters, +50%, rounded up to 16) between ``AUTO_TOKEN_BUDGET_FLOOR`` and ``AUTO_TOKEN_BUDGET_CAP``; the
+    cap when no row names an answer."""
+    import math
+
+    if chars is None:
+        return AUTO_TOKEN_BUDGET_CAP
+    tokens = math.ceil(max(0, int(chars)) / 3) * 1.5
+    rounded = math.ceil(tokens / 16) * 16
+    return min(AUTO_TOKEN_BUDGET_CAP, max(AUTO_TOKEN_BUDGET_FLOOR, rounded))
+
+
+def longest_test_answer_chars(project_id: int) -> int | None:
+    """Longest reference answer (characters) in ``prepared/test.jsonl``; None when no row has one / no file."""
+    import json
+
+    path = Path(settings.DATA_DIR) / "projects" / str(project_id) / "prepared" / "test.jsonl"
+    if not path.exists():
+        return None
+    longest: int | None = None
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    text = row_answer_text(json.loads(line))
+                except ValueError:
+                    continue
+                if text:
+                    longest = max(longest or 0, len(text))
+    except OSError:
+        return None
+    return longest
+
+
+def lift_max_new_tokens(project: Project | None = None, experiment: Experiment | None = None) -> tuple[int, str]:
+    """(max new tokens per row, source) for the lift check. The run's config ``auto_lift_max_new_tokens``
+    (an int, or ``"auto"`` = ``suggest_lift_max_new_tokens`` over the test split's longest answer) wins, then
+    the project's ``runtime_config["auto_lift_max_new_tokens"]`` (same values), else
+    ``AUTO_LIFT_EVAL_MAX_NEW_TOKENS`` -- unchanged when neither is set. The budget is part of the base-result
+    cache key (``_base_token_budget_matches``). Sources: run / run_auto / project / project_auto / setting."""
+    candidates: list[tuple[Any, str]] = []
+    cfg = getattr(experiment, "config", None) if experiment is not None else None
+    if isinstance(cfg, dict):
+        candidates.append((cfg.get("auto_lift_max_new_tokens"), "run"))
+    rc = getattr(project, "runtime_config", None) if project is not None else None
+    if isinstance(rc, dict):
+        candidates.append((rc.get("auto_lift_max_new_tokens"), "project"))
+    for raw, source in candidates:
+        if isinstance(raw, str) and raw.strip().lower() == "auto":
+            project_id = getattr(project, "id", None) or getattr(experiment, "project_id", None)
+            chars = longest_test_answer_chars(int(project_id)) if project_id is not None else None
+            return suggest_lift_max_new_tokens(chars), f"{source}_auto"
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw, source
+    return max(1, int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)), "setting"
+
+
+def _lift_eval_limits(project: Project | None = None, experiment: Experiment | None = None) -> tuple[int, int]:
     """(max_samples, max_new_tokens) for the lift check — settings-backed so
-    a CPU-only CI gate can shrink them; ``max_samples`` per ``lift_max_samples``."""
+    a CPU-only CI gate can shrink them; ``max_samples`` per ``lift_max_samples``,
+    ``max_new_tokens`` per ``lift_max_new_tokens``."""
     return (
         lift_max_samples(project),
-        max(1, int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)),
+        lift_max_new_tokens(project, experiment)[0],
     )
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".pt")
 
@@ -365,6 +486,22 @@ def _filed_base_generation_matches(result: EvalResult, generation: dict[str, Any
     )
 
 
+def _base_token_budget_matches(result: EvalResult, generation: dict[str, Any] | None) -> bool:
+    """A cached base result stands only for the lift's own max-new-tokens budget (phase 7l: a run or project
+    can set its own): its recorded ``details.inference.max_new_tokens_requested`` must equal it. A result
+    without the record stands only for the setting's default (the only budget the lift check used then).
+    ``generation`` None: no check (callers outside the lift check)."""
+    if not generation or generation.get("max_new_tokens") is None:
+        return True
+    wanted = int(generation["max_new_tokens"])
+    details = result.details if isinstance(result.details, dict) else {}
+    inference = details.get("inference") if isinstance(details.get("inference"), dict) else {}
+    recorded = inference.get("max_new_tokens_requested")
+    if not isinstance(recorded, int) or isinstance(recorded, bool):
+        return wanted == max(1, int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS))
+    return recorded == wanted
+
+
 def _baseline_decoding_matches(
     result: EvalResult, decoding: str = "neutral", checked: dict[str, Any] | None = None
 ) -> bool:
@@ -524,6 +661,8 @@ async def _reusable_baseline_result_with_basis(
         if not _baseline_judge_matches(candidate, judge_label):
             continue
         if not _filed_base_generation_matches(candidate, generation):
+            continue
+        if not _base_token_budget_matches(candidate, generation):
             continue
         if not _baseline_decoding_matches(candidate, decoding, checked):
             continue
@@ -1051,7 +1190,7 @@ async def run_post_training_lift_eval(
         )
 
     eval_type = eval_type_for_project(project)
-    max_samples, max_new_tokens = _lift_eval_limits(project)
+    max_samples, max_new_tokens = _lift_eval_limits(project, exp)
     common = {
         "project_id": project_id,
         "dataset_name": AUTO_LIFT_DATASET,
@@ -1117,6 +1256,10 @@ async def run_post_training_lift_eval(
         "trained_eval_result_id": getattr(trained_result, "id", None),
         "lift_status": summary.get("status"),
         "headline": headline,
+        # The budget both evals ran with + where it came from (picked-data provenance), and the run's preset.
+        "max_new_tokens": max_new_tokens,
+        "max_new_tokens_source": lift_max_new_tokens(project, exp)[1],
+        **quick_run_fields(exp),
     }
 
 
@@ -1131,7 +1274,7 @@ async def run_head_only_evaluation(
     from app.services.evaluation_service import run_heldout_evaluation
 
     await report(0.2, f"Evaluating run #{experiment.id} (classifier head; no base-model baseline for an encoder)")
-    max_samples, max_new_tokens = _lift_eval_limits(project)
+    max_samples, max_new_tokens = _lift_eval_limits(project, experiment)
     result = await run_heldout_evaluation(
         db=db, project_id=project.id, experiment_id=experiment.id, dataset_name=AUTO_LIFT_DATASET,
         eval_type=eval_type_for_project(project), max_samples=max_samples, max_new_tokens=max_new_tokens,
@@ -1176,6 +1319,18 @@ def checked_not_applied(policy: dict[str, Any] | None) -> dict[str, Any] | None:
     if record is None:
         return None
     return {"policy": record, "label": policy_label(record), "skipped": "run_type_unsupported"}
+
+
+def quick_run_fields(exp: Experiment | None) -> dict[str, Any]:
+    """``{"run_preset": "quick_cpu", "max_steps": N}`` for a run made by the quick CPU preset, else {}."""
+    cfg = exp.config if exp is not None and isinstance(exp.config, dict) else {}
+    preset = cfg.get("run_preset")
+    if not isinstance(preset, str) or not preset:
+        return {}
+    out: dict[str, Any] = {"run_preset": preset}
+    if isinstance(cfg.get("max_steps"), int):
+        out["max_steps"] = cfg["max_steps"]
+    return out
 
 
 def is_simulated_run(exp: Experiment) -> bool:
@@ -1228,7 +1383,7 @@ async def _run_seed_group_lift_eval(
         raise ValueError("Automatic lift eval skipped: seed group has no completed child runs")
 
     eval_type = eval_type_for_project(project)
-    max_samples, max_new_tokens = _lift_eval_limits(project)
+    max_samples, max_new_tokens = _lift_eval_limits(project, leader)
     common = {
         "project_id": project.id,
         "dataset_name": AUTO_LIFT_DATASET,

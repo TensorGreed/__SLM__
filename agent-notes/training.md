@@ -443,3 +443,61 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   finished, and the end-of-run summary row added the run-average `train_loss` as a point. Brace lines that are JSON
   with nested values, and rows with `train_runtime`, are not metrics. Verified on a real run (scratch stack,
   2026-11-23): "0.74 / 8" … "8.00 / 8", no jump; final curve 10 train + 3 eval points (all logged).
+
+## Local runtime + "Quick real run (CPU)" (phase 7l, 2026-11-24)
+
+Goal: a user with no GPU gets a real before/after verdict in the first session, with no Redis / Celery. Opt-in only:
+defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card, simulate stays ("look around only").
+
+- **Runtime `builtin.local_process`** (`training_runtime_service._start_builtin_local_process`, alias
+  `TRAINING_BACKEND=local`, or per run `training_runtime_id: builtin.local_process`): renders the same
+  `train.py` command as the external runtime (`_render_training_command`) and runs it in the backend process
+  (`training_local_runtime.launch_local_training` → asyncio task, strong refs in `_LOCAL_RUNS`). The subprocess
+  wait loop is shared with the Celery worker: `training_command_runner.run_training_command` (moved out of
+  `worker.py`; the worker passes a Redis-publish callback, the local runtime passes `training_service.broadcast_event`
+  straight to the run's websockets; the WS route skips the Redis `log_stream_loop` for local runs). The runner
+  waits for the start request to save `_runtime.runtime_kind == "local_process"` (30 s handshake) before reading
+  state. Process group / cancel marker / `training_process_service` are the same as the worker path; cancel skips
+  the Celery revoke. **One local run at a time per backend process** (`ensure_local_capacity` → 409 "already
+  running"). Startup sweep `sweep_orphaned_local_runs` (in `main.py` lifespan) terminates a recorded process group
+  and marks a still-RUNNING local run FAILED (`_runtime.orphaned_local_run`): a server restart or `--reload` stops
+  local runs.
+- **`max_steps`** (TrainingConfig, opt-in, ge 1; `train.resolve_max_steps`): caps the HF trainer; the report's
+  `epochs` is the trainer's actual `state.epoch` and it records `max_steps`. The token-classification script
+  ignores it.
+- **Preset** (`run_preset: "quick_cpu"`; the frontend's `QUICK_CPU_PRESET` in `components/training/quickCpuRun.ts`,
+  laid over the form's own body): `max_steps: 60, use_lora: true, optimizer: adamw_torch,
+  training_runtime_id: builtin.local_process, auto_lift_max_new_tokens: "auto"`. The three new schema keys are
+  dropped from dumps when unset (`model_serializer(mode="wrap")`), so every other stored config is byte-identical.
+  Preflight (`quick_cpu_run_service.quick_cpu_guard`) blocks a quick run on a base model over 0.5B params and warns
+  when the size is unknown.
+- **Plan endpoint** `GET /projects/{pid}/training/quick-cpu-run?base_model=` (`quick_cpu_plan`): torch / CUDA
+  probe (the preflight one), params (local config, then the name), test rows, scored rows, the auto token budget,
+  an estimate range (`estimate_minutes`, constants calibrated from the measured run below — a heuristic), and
+  `local_run_in_progress`. **Train** shows `QuickCpuRunCard` above the form only when `cuda_available` is false; it
+  explains what blocks it (no torch, no base model, model too big, a local run in progress, no test split). Start →
+  the launch confirm (`PreRunConfirmModal` `cpuNote`, no GPU cost estimate) → create + start one run; the form is
+  untouched and the prefill ignores preset runs. Overview's next step adds "No GPU here? Try a quick real run on
+  CPU" at the Train stage on a server without CUDA.
+- **Lift token budget** (`post_training_eval_service.lift_max_new_tokens`): `auto_lift_max_new_tokens` on the run
+  config, else `runtime_config.auto_lift_max_new_tokens` on the project, else `AUTO_LIFT_EVAL_MAX_NEW_TOKENS`.
+  `"auto"` = the test split's longest answer (`row_answer_text`, a port of the frontend's `rowAnswerText`) / 4
+  chars per token × 1.25, floor 64, cap 256. The source is recorded (`run` / `run_auto` / `project` /
+  `project_auto` / `setting`) with `max_new_tokens` on the lift result; the cached base-model result is reused only
+  when its recorded budget matches (a legacy result without a record stands only for the setting default).
+- **Wording**: the watcher and lift results carry `run_preset` + `max_steps` (`quick_run_fields`); the bell
+  prefixes "Quick run (60 steps on CPU)"; the Verdict card's built-in line adds "Quick run: 60 steps on CPU, scored
+  on N test rows (max M new tokens). A real before/after on a small set: it shows direction; the line below says
+  what N rows can detect." and always shows the evidence sizing line. No extra gating: "beyond noise / holds" comes
+  only from the paired evidence.
+- **Measured** (support-faq demo, SmolLM2-135M-Instruct, 21 test rows, 8 threads at nice 19, no GPU, fresh
+  DATA_DIR, no judge model, base model already in the HF cache, ARM workstation): **project → verdict
+  3.1 min** (185 s) — training 90 s (trainer 82 s for 60 steps), lift check 93 s, 80 new tokens auto budget;
+  f1 0.100 → 0.130, "within noise" on 21 rows (as expected: direction, not proof). A first run with a local judge
+  model auto-picked took 4.5 min. The estimate constants are fitted to this run; a first download of the base
+  model adds its own time.
+- Tests: `test_local_process_runtime.py` (fake trainer: completion + WS relay + lift budget, cancel, 409, startup
+  sweep, size guard, plan endpoint, helpers), `test_post_training_lift_eval.py` (auto budget + cache),
+  `QuickCpuRunCard.test.tsx`, `TrainingPanel.quickCpu.test.tsx` (payload snapshot = exactly the preset keys),
+  `quickCpuRun.test.ts` (bell), `VerdictCard.test.tsx` (phase 7l block), `ProjectOverviewPage.test.tsx`; real:
+  `LocalRuntimeQuickRunTests` in `test_real_training_path.py` (agent-notes/testing.md).

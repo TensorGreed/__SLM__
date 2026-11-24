@@ -179,7 +179,7 @@ Watch the loss curve. Cost + provenance show in the Resolved Defaults panel — 
 
 ## Step 7 — Evaluate
 
-Once a real training run finishes, an automatic check evaluates it against its base model on the test split (watch the bell). A simulated run trains no weights, so it is not evaluated; see the [Quickstart](quickstart.md).
+Once a real training run finishes, an automatic check evaluates it against its base model on the test split (watch the bell). No GPU? With `TRAINING_BACKEND="local"` the **Quick real run (CPU)** card on **Train** gives a real before/after on a small base model in a few minutes (3.1 minutes measured on the Support FAQ demo); see the [Quickstart](quickstart.md). A simulated run trains no weights, so it is not evaluated.
 
 ### UI
 

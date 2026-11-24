@@ -27,6 +27,9 @@ import TrainingMultiSeedSection from './TrainingMultiSeedSection';
 import TrainForm, { type TrainReadiness } from './TrainForm';
 import { useTrainingConfigForm } from './useTrainingConfigForm';
 import PreRunConfirmModal from './PreRunConfirmModal';
+import QuickCpuRunCard from './QuickCpuRunCard';
+import { buildQuickCpuRunConfig, quickRunEstimateText } from './quickCpuRun';
+import { fetchQuickCpuRunPlan, type QuickCpuRunPlan } from '../../api/quickCpuRun';
 import { buildWsUrl } from '../../utils/ws';
 import {
     fetchOverrides,
@@ -332,7 +335,10 @@ export default function TrainingPanel({
   const [pendingStartExperiment, setPendingStartExperiment] = useState<Experiment | null>(null);
   // Phase 7k: the form's Train opens the launch confirmation on the form's settings; the run is created only
   // on Launch, so Cancel leaves no pending run behind.
-  const [pendingFormLaunch, setPendingFormLaunch] = useState<{ name: string; config: Record<string, unknown>; baseModel: string } | null>(null);
+  // ``quick``: the Quick real run (CPU) card's launch (phase 7l): created from this exact body, the form is left as it is.
+  const [pendingFormLaunch, setPendingFormLaunch] = useState<{ name: string; config: Record<string, unknown>; baseModel: string; quick?: boolean } | null>(null);
+  // Phase 7l: what the quick CPU card shows (null until loaded; the card renders only when the server has no CUDA).
+  const [quickPlan, setQuickPlan] = useState<QuickCpuRunPlan | null>(null);
   const [trainingWarnings, setTrainingWarnings] = useState<string[]>([]);
   const [runtimeCatalog, setRuntimeCatalog] = useState<TrainingRuntimeCatalogResponse | null>(null);
   const [runtimeCatalogError, setRuntimeCatalogError] = useState('');
@@ -1734,6 +1740,43 @@ export default function TrainingPanel({
     }
   };
 
+  /** Phase 7l: the quick CPU card's run. Created from the confirmed body (form + preset), then started;
+   *  the form, its draft and its unsaved edits stay as they are. */
+  const launchQuickRun = async (runName: string, config: Record<string, unknown>) => {
+    setFormCreating(true);
+    setTrainingError(null);
+    try {
+      const res = await api.post<Experiment>(`/projects/${projectId}/training/experiments`, { name: runName, config });
+      const created = res.data;
+      setExperiments((prev) => [created, ...prev]);
+      await handleStart(created.id, created);
+    } catch (err) {
+      setTrainingError(parseErrorEnvelope(err));
+    } finally {
+      setFormCreating(false);
+      void loadQuickPlan();
+    }
+  };
+
+  const loadQuickPlan = async () => {
+    try {
+      setQuickPlan(await fetchQuickCpuRunPlan(projectId, baseModel));
+    } catch {
+      setQuickPlan(null);
+    }
+  };
+
+  const openQuickRunConfirm = () => {
+    if (formCreating) return;
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
+    setPendingFormLaunch({
+      name: `quick-cpu-${stamp}`,
+      config: buildQuickCpuRunConfig(buildTrainingConfigPayload()),
+      baseModel,
+      quick: true,
+    });
+  };
+
   // Prefill from the latest run's config (what the user trained
   // last is the best default), else the project's base model. Once per
   // project, after the runs list has loaded (the stored config carries no
@@ -1743,7 +1786,8 @@ export default function TrainingPanel({
   useEffect(() => {
     // Phase 7k: waits for the saved overrides too, and applies them over the latest run's config in one pass.
     if (!experimentsLoaded || overridesSettledFor !== projectId || formPrefilledFor === projectId) return;
-    const latest = experiments.find((exp) => exp.config && typeof exp.config === 'object' && !exp.config.is_baseline);
+    // A quick CPU run (phase 7l) is never the form's source: its preset (60 steps, local runtime) stays on it.
+    const latest = experiments.find((exp) => exp.config && typeof exp.config === 'object' && !exp.config.is_baseline && !exp.config.run_preset);
     const saved = savedOverridesRef.current?.projectId === projectId ? savedOverridesRef.current.overrides : {};
     const savedNamesModel = typeof saved.base_model === 'string' && !!saved.base_model.trim();
     if (latest?.config) {
@@ -1764,6 +1808,7 @@ export default function TrainingPanel({
     if (!newest || newest.status !== 'pending' || (newest as { started_at?: unknown }).started_at) return null;
     const cfg = (newest.config ?? {}) as Record<string, unknown>;
     if (cfg.is_baseline) return null;
+    if (cfg.run_preset) return null;
     if ((newest as { seed_group_id?: unknown }).seed_group_id) return null;
     if (Number(cfg.num_seeds ?? 1) > 1 || Array.isArray(cfg.seeds)) return null;
     return newest;
@@ -1932,6 +1977,7 @@ export default function TrainingPanel({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void runPreflightPreview();
+      void loadQuickPlan();
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2308,6 +2354,7 @@ export default function TrainingPanel({
 
     return (
       <div className="animate-fade-in training-panel-stack">
+        <QuickCpuRunCard plan={quickPlan} baseModel={baseModel} busy={formCreating} onStart={openQuickRunConfirm} />
         {/* A change event from any field of the form marks it edited (the unsaved-edits draft, phase 7b). */}
         <div className="training-form-draft-scope" onChangeCapture={() => { formEditedRef.current = true; }}>
         <TrainForm
@@ -2382,11 +2429,16 @@ export default function TrainingPanel({
             targetProfileId={pendingFormLaunch.config['target_profile_id'] as string | undefined}
             onCancel={() => setPendingFormLaunch(null)}
             onConfirm={() => {
-              const runName = pendingFormLaunch.name;
+              const launch = pendingFormLaunch;
               setPendingFormLaunch(null);
-              void launchFromForm(runName);
+              if (launch.quick) void launchQuickRun(launch.name, launch.config);
+              else void launchFromForm(launch.name);
             }}
             confirmLabel="Launch"
+            title={pendingFormLaunch.quick ? 'Confirm quick run (CPU)' : undefined}
+            cpuNote={pendingFormLaunch.quick && quickPlan
+              ? `Runs on this machine's CPU: ${quickPlan.max_steps} training steps (LoRA), then the base model and the fine-tune are scored on ${quickPlan.scored_rows} test rows. Takes ${quickRunEstimateText(quickPlan.estimate_minutes)}.`
+              : undefined}
           />
         )}
 

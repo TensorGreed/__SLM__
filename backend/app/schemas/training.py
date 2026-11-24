@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.models.experiment import ExperimentStatus, TrainingMode
 
@@ -279,6 +279,31 @@ class TrainingConfig(BaseModel):
     )
     eval_steps: int = Field(100, ge=1)
     early_stopping_patience: int = Field(3, ge=1)
+    # Phase 7l (all opt-in; unset = today's behaviour, and an unset key is left out of the stored config).
+    max_steps: int | None = Field(
+        None,
+        ge=1,
+        le=1_000_000,
+        description=(
+            "Stop after this many optimizer steps (TrainingArguments.max_steps), whatever the epochs say. "
+            "Unset: the epochs decide (auto epochs or num_epochs)."
+        ),
+    )
+    run_preset: Literal["quick_cpu"] | None = Field(
+        None,
+        description=(
+            "The preset that made this run. quick_cpu: the Train page's 'Quick real run (CPU)' "
+            "(max_steps 60, LoRA, local runtime, lift-check token budget sized from the test answers)."
+        ),
+    )
+    auto_lift_max_new_tokens: int | Literal["auto"] | None = Field(
+        None,
+        description=(
+            "Max new tokens per row for this run's automatic lift check (both the base and the fine-tuned "
+            "eval). 'auto' = sized from the longest answer in the prepared test split (64 to 256). Unset: "
+            "the project's runtime_config auto_lift_max_new_tokens, else AUTO_LIFT_EVAL_MAX_NEW_TOKENS."
+        ),
+    )
 
     seed: int = 42
     # Deterministic GPU kernels (train.py ``enable_deterministic_training``):
@@ -331,6 +356,23 @@ class TrainingConfig(BaseModel):
         # distillation_capture_path is checked (and resolved) against the
         # project's own directory in training_service.create_experiment.
         return self
+
+    @field_validator("auto_lift_max_new_tokens")
+    @classmethod
+    def _lift_token_budget_range(cls, value: Any) -> Any:
+        if isinstance(value, int) and not isinstance(value, bool) and not 1 <= value <= 4096:
+            raise ValueError("auto_lift_max_new_tokens must be between 1 and 4096, or 'auto'")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_opt_in_keys(self, handler: Any) -> Any:
+        # The phase 7l keys are stored only when set: a config without them is byte-for-byte what it was.
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("max_steps", "run_preset", "auto_lift_max_new_tokens"):
+                if data.get(key) is None:
+                    data.pop(key, None)
+        return data
 
     @model_validator(mode="before")
     @classmethod

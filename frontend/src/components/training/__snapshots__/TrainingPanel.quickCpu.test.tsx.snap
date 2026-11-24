@@ -1,0 +1,13 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Quick real run (CPU) card > without CUDA: shows an estimate, and Launch creates one run with exactly the preset keys on the form body 1`] = `
+{
+  "auto_lift_max_new_tokens": "auto",
+  "base_model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+  "max_steps": 60,
+  "optimizer": "adamw_torch",
+  "run_preset": "quick_cpu",
+  "training_runtime_id": "builtin.local_process",
+  "use_lora": true,
+}
+`;

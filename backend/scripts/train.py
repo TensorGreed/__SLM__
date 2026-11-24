@@ -118,6 +118,18 @@ def _epoch_plan_event(args: Any, state: Any) -> dict[str, Any]:
     return plan
 
 
+def resolve_max_steps(config: dict[str, Any]) -> int | None:
+    """The run's optimizer-step cap (config ``max_steps``), or None when unset / not a positive int."""
+    raw = (config or {}).get("max_steps")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 def _coerce_int(value: Any, default: int, minimum: int | None = None) -> int:
     try:
         parsed = int(value)
@@ -2987,6 +2999,12 @@ def _run_training_attempt(
         args_kwargs["per_device_eval_batch_size"] = batch_size
     else:
         args_kwargs["evaluation_strategy"] = "no"
+    # Phase 7l: an explicit optimizer-step cap (``max_steps``, e.g. the quick CPU preset's 60) decides the
+    # run's length over the epochs; unset / <= 0 leaves the epochs in charge, as before.
+    step_cap = resolve_max_steps(config)
+    if step_cap is not None:
+        args_kwargs["max_steps"] = step_cap
+        runtime_environment["max_steps"] = step_cap
 
     safe_args_kwargs, dropped_arg_keys = _coerce_training_arguments_kwargs(args_kwargs, TrainingArguments)
     if dropped_arg_keys:
@@ -4405,7 +4423,13 @@ def _run_training_attempt(
         "val_file": str(val_file) if val_file is not None else None,
         "model_dir": str(model_dir),
         "metrics_path": str(metrics_path),
-        "epochs": num_epochs,
+        # A step cap ends the run inside an epoch: report the epochs it actually trained.
+        "epochs": (
+            round(float(getattr(trainer.state, "epoch", 0.0) or 0.0), 4)
+            if resolve_max_steps(config) is not None and getattr(trainer.state, "epoch", None)
+            else num_epochs
+        ),
+        "max_steps": resolve_max_steps(config),
         "total_steps": int(getattr(trainer.state, "global_step", 0) or 0),
         "train_records": train_record_count,
         "eval_records": eval_record_count,

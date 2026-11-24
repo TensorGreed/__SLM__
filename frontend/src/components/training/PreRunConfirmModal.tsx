@@ -42,6 +42,8 @@ interface PreRunConfirmModalProps {
     title?: string;
     /** Override the affirmative button label (e.g., "Launch", "Start"). */
     confirmLabel?: string;
+    /** Phase 7l: what a quick CPU run (``run_preset: quick_cpu``) will do, shown instead of the GPU cost estimate. */
+    cpuNote?: string;
 }
 
 function errorDetail(err: unknown, fallback: string): string {
@@ -65,13 +67,17 @@ export default function PreRunConfirmModal({
     onCancel,
     title = 'Confirm training launch',
     confirmLabel = 'Launch',
+    cpuNote,
 }: PreRunConfirmModalProps) {
     const [estimate, setEstimate] = useState<CostEstimate | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
     useEffect(() => {
-        if (String(config?.['training_runtime_id'] ?? '').trim() === 'builtin.simulate') {
+        if (
+            String(config?.['training_runtime_id'] ?? '').trim() === 'builtin.simulate'
+            || String(config?.['run_preset'] ?? '') === 'quick_cpu'
+        ) {
             setIsLoading(false);
             return undefined;
         }
@@ -107,6 +113,8 @@ export default function PreRunConfirmModal({
 
     // A simulated run uses no GPU, so a GPU-hours / USD / CO2 estimate would mislead.
     const isSimulated = String(config?.['training_runtime_id'] ?? '').trim() === 'builtin.simulate';
+    // Phase 7l: a quick CPU run uses no GPU either; it says what it will do on the CPU instead.
+    const isQuickCpu = !isSimulated && String(config?.['run_preset'] ?? '') === 'quick_cpu';
 
     return (
         <div
@@ -124,11 +132,16 @@ export default function PreRunConfirmModal({
                     {isSimulated && (
                         <div data-testid="pre-run-simulated">Simulated: no GPU used</div>
                     )}
-                    {!isSimulated && isLoading && <div>Estimating cost…</div>}
-                    {!isSimulated && errorMessage && !isLoading && (
+                    {isQuickCpu && (
+                        <div data-testid="pre-run-quick-cpu">
+                            {cpuNote ?? 'Runs on this machine\'s CPU: no GPU used.'}
+                        </div>
+                    )}
+                    {!isSimulated && !isQuickCpu && isLoading && <div>Estimating cost…</div>}
+                    {!isSimulated && !isQuickCpu && errorMessage && !isLoading && (
                         <div className="pre-run-modal__error">{errorMessage}</div>
                     )}
-                    {!isSimulated && estimate && (
+                    {!isSimulated && !isQuickCpu && estimate && (
                         <>
                             <div className="pre-run-modal__provenance-row">
                                 <span className="pre-run-modal__label">Provenance</span>

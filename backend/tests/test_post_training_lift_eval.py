@@ -150,6 +150,9 @@ class LiftEvalTests(unittest.IsolatedAsyncioTestCase):
                            # Base model: only row 0 right. Fine-tuned run: rows 0-7.
                            "correct": [int(i == 0) if is_base else int(i < 8) for i in range(10)]},
         }
+        if getattr(self, "record_tokens", False):
+            # A real held-out eval records the max new tokens it was asked for.
+            details["inference"] = {"max_new_tokens_requested": kwargs.get("max_new_tokens")}
         if getattr(self, "stamp_eval_input", False):
             # A real held-out eval stamps the eval-input hash of the file it read.
             details["dataset"] = {"eval_input_sha256": svc._current_eval_input_sha256(kwargs["project_id"])}
@@ -359,6 +362,59 @@ class LiftEvalTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch("app.services.evaluation_service.run_heldout_evaluation", self._fake_heldout):
             async with self.sf() as db:
                 return await svc.run_post_training_lift_eval(db, project_id=pid, experiment_id=exp_id)
+
+    async def test_run_token_budget_auto_is_sized_from_the_test_answers_and_keys_the_base_cache(self):
+        """Phase 7l: a run's ``auto_lift_max_new_tokens: "auto"`` sizes both evals' budget from the test
+        split's longest answer (300 chars -> 160 tokens); a cached base result scored with another budget is
+        not reused (the base is re-run), one with the same budget is. Unset keeps the setting's budget."""
+        from app.config import settings
+
+        self.record_tokens = True
+        pid = await self._project()
+        prepared = self.root / "projects" / str(pid) / "prepared"
+        prepared.mkdir(parents=True)
+        (prepared / "test.jsonl").write_text(
+            '{"question": "q1", "answer": "' + "x" * 300 + '"}\n{"question": "q2", "answer": "short"}\n',
+            encoding="utf-8",
+        )
+        quick = {"_runtime": {"backend": "external"}, "auto_lift_max_new_tokens": "auto", "run_preset": "quick_cpu",
+                 "max_steps": 60}
+        first = await self._run(pid, config=quick)
+        plain = await self._run(pid)
+        again = await self._run(pid, config=quick)
+        with mock.patch.object(settings, "DATA_DIR", self.root):
+            out = await self._lift(pid, first)
+            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [160, 160])
+            self.assertEqual((out["max_new_tokens"], out["max_new_tokens_source"]), (160, "run_auto"))
+            self.assertEqual((out["run_preset"], out["max_steps"]), ("quick_cpu", 60))
+            self.eval_calls.clear()
+            out = await self._lift(pid, plain)
+            default = int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)
+            self.assertFalse(out["baseline_reused"], "a base result at 160 tokens is not the bar for a 256 run")
+            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [default, default])
+            self.assertEqual(out["max_new_tokens_source"], "setting")
+            self.assertNotIn("run_preset", out)
+            self.eval_calls.clear()
+            out = await self._lift(pid, again)
+            self.assertTrue(out["baseline_reused"], "same budget: the cached base result is reused")
+            self.assertEqual([c["max_new_tokens"] for c in self.eval_calls], [160])
+
+    async def test_project_token_budget_and_results_without_a_record(self):
+        """A project's ``auto_lift_max_new_tokens`` (int) applies when the run sets none; a cached base
+        result that recorded no budget stands only for the setting's default budget."""
+        from app.config import settings
+
+        pid = await self._project({"auto_lift_max_new_tokens": 96})
+        exp_id = await self._run(pid)
+        async with self.sf() as db:
+            project = await db.get(Project, pid)
+            exp = await db.get(Experiment, exp_id)
+            self.assertEqual(svc.lift_max_new_tokens(project, exp), (96, "project"))
+        legacy = EvalResult(experiment_id=1, dataset_name="test", eval_type="exact_match", metrics={}, details={})
+        default = int(settings.AUTO_LIFT_EVAL_MAX_NEW_TOKENS)
+        self.assertTrue(svc._base_token_budget_matches(legacy, {"max_new_tokens": default}))
+        self.assertFalse(svc._base_token_budget_matches(legacy, {"max_new_tokens": 96}))
+        self.assertTrue(svc._base_token_budget_matches(legacy, None))
 
     async def test_base_scored_both_ways_and_its_own_decoding_is_the_bar_when_higher(self):
         """Qwen2.5-Instruct ships repetition penalty 1.1: the base is scored

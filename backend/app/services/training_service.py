@@ -38,6 +38,7 @@ from app.services.alignment_dataset_service import (
     resolve_alignment_dataset_path,
 )
 from app.services.training_runtime_service import (
+    BUILTIN_LOCAL_PROCESS_RUNTIME_ID,
     TrainingRuntimeStartContext,
     get_runtime_spec,
     resolve_training_runtime_id,
@@ -1837,6 +1838,11 @@ async def start_training(
         if len(runtime_validation_errors) > 3:
             preview = f"{preview}; (+{len(runtime_validation_errors) - 3} more)"
         raise ValueError(preview)
+    if runtime_id == BUILTIN_LOCAL_PROCESS_RUNTIME_ID:
+        # One local (in-process) run at a time; refused before anything changes ("already running" -> 409).
+        from app.services.training_local_runtime import ensure_local_capacity
+
+        await ensure_local_capacity(int(exp.id))
 
     resolved_config["training_runtime_id"] = runtime_id
     exp.config = resolved_config
@@ -2253,7 +2259,8 @@ async def cancel_training(
         except OSError as marker_error:
             response_extra["cancel_marker_error"] = str(marker_error)
         task_revoked = False
-        if task_id:
+        # A local run (``builtin.local_process``) has no Celery task: only its process group is stopped.
+        if task_id and str(runtime.get("runtime_kind") or "") != "local_process":
             # No ``terminate``: under the worker's thread pool it is a no-op,
             # under prefork it would kill the pool child (and its cleanup),
             # not train.py. Revoke stops a task that has not started yet.

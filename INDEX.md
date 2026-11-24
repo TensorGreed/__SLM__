@@ -317,6 +317,7 @@ session-start guidance.
 - `backend/app/services/project_template_service.py` — Project templates — cloneable starting kits for new projects.
 - `backend/app/services/prompt_contamination_service.py` — Prompts must never carry a benchmark's own values.
 - `backend/app/services/provenance_service.py` — Licence & provenance ledger.
+- `backend/app/services/quick_cpu_run_service.py` — The quick real run on CPU (phase 7l): a short real LoRA run + the automatic lift check, no GPU.
 - `backend/app/services/rag_project_service.py` — RAG-skeleton project service (USER-SUCCESS Epic 7 Phase 7b).
 - `backend/app/services/rag_sandbox_service.py` — Lightweight RAG sandbox retrieval helpers.
 - `backend/app/services/reader_model_package_service.py` — Model card for a passage reader — a causal LM trained with retrieved
@@ -416,11 +417,13 @@ session-start guidance.
 - `backend/app/services/tool_call_scoring.py` — Tool-call scoring: does a prediction call tools from the project's catalog, with valid arguments?
 - `backend/app/services/tool_catalog_service.py` — Tool catalog: the project's list of callable tools (imported from an MCP server or an OpenAPI
 - `backend/app/services/trainability_forecast_service.py` — Trainability forecast service — USER-SUCCESS Epic 1.
+- `backend/app/services/training_command_runner.py` — Run one training command and relay its output (shared by every real-training runtime).
 - `backend/app/services/training_config_gap_service.py` — Training Config Gap scanner + patch engine — Coach-stage-2 phases 1 + 2 + 3.
 - `backend/app/services/training_data_gate.py` — Pre-training data-shape gate.
 - `backend/app/services/training_epoch_plan_service.py` — The epoch / step plan a running trainer reports (phase 7i).
 - `backend/app/services/training_epoch_policy.py` — Dataset-size-aware epoch policy (``auto_epochs``).
 - `backend/app/services/training_failure_service.py` — Why a real (external-runtime) training run stopped, saved once as ``_runtime.failure``.
+- `backend/app/services/training_local_runtime.py` — ``builtin.local_process``: real training in the API process -- no Redis, no Celery worker.
 - `backend/app/services/training_manifest_service.py` — P14 — Capture + read immutable training-run manifests.
 - `backend/app/services/training_preflight_service.py` — Training capability matrix and preflight checks.
 - `backend/app/services/training_process_service.py` — Track + stop the OS process behind an external training run.
@@ -611,6 +614,7 @@ session-start guidance.
 - `frontend/src/api/projectTemplates.ts` — Typed wrappers for the project-template catalog + instantiation API.
 - `frontend/src/api/promptCheck.ts` — Dry run of the benchmark-value gate: does a seed-documents or
 - `frontend/src/api/provenance.ts` — Typed client for the licence & provenance ledger. Mirrors
+- `frontend/src/api/quickCpuRun.ts` — Phase 7l: the quick real run on CPU (no GPU). GET /api/projects/{id}/training/quick-cpu-run?base_model=
 - `frontend/src/api/quickstart.ts` — Typed wrappers for the project-guide quickstart endpoints
 - `frontend/src/api/recipes.ts` — Typed wrappers around the Theme 2 recipe registry + shape sniffer.
 - `frontend/src/api/redact.ts` — POST /api/projects/{id}/redact — tag a text with a span-tagging
@@ -873,6 +877,7 @@ session-start guidance.
 - `frontend/src/components/training/ParetoComparisonPanel.tsx` — ParetoComparisonPanel — Track 1, Epic C.
 - `frontend/src/components/training/PlanRefinementCard.tsx` — PlanRefinementCard — Phase 1 of the post-data plan-refinement pass.
 - `frontend/src/components/training/PreRunConfirmModal.tsx` — PreRunConfirmModal — P20 pre-run confirm with cost provenance badge.
+- `frontend/src/components/training/QuickCpuRunCard.tsx` — Phase 7l: "Quick real run (CPU)" on Train, shown only when the server has no CUDA.
 - `frontend/src/components/training/RemediationConfigCard.tsx` — RemediationConfigCard — how a code-remediation project's patches are
 - `frontend/src/components/training/RunFailureBanner.tsx` — RunFailureBanner — why a failed real run stopped, and a one-click way to continue it.
 - `frontend/src/components/training/SqlExecutionConfigCard.tsx` — SqlExecutionConfigCard — opt-in SQL execution match for projects whose
@@ -1081,6 +1086,7 @@ session-start guidance.
 - `backend/tests/test_leakage_shared_boilerplate.py` — Split-leakage / dedup matcher with shared lines.
 - `backend/tests/test_llm_budget.py` — Playground cloud-chat metering + the monthly cloud-LLM budget.
 - `backend/tests/test_llm_spend.py` — Cloud-LLM cost beyond relabels: usage metering at every cloud call site,
+- `backend/tests/test_local_process_runtime.py` — Phase 7l: ``builtin.local_process`` -- real training spawned by the API process (no Redis, no Celery).
 - `backend/tests/test_manifest_field_match_stamp.py` — T2 (2026-11-20): a plain Q&A project's prepared manifest was stamped ``output_schema.scoring_mode:
 - `backend/tests/test_mcp_client.py` — MCP client: stdio via the fake server (allow-listed by absolute path), streamable HTTP via
 - `backend/tests/test_mcp_server.py` — BrewSLM MCP server (G11): protocol, tools, error mapping, import hygiene.
@@ -1550,6 +1556,7 @@ session-start guidance.
 - `frontend/src/components/training/ParetoComparisonPanel.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/PlanRefinementCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/PreRunConfirmModal.test.tsx` — _(no docstring)_
+- `frontend/src/components/training/QuickCpuRunCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/RemediationConfigCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/RunFailureBanner.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/SqlExecutionConfigCard.test.tsx` — _(no docstring)_
@@ -1569,9 +1576,11 @@ session-start guidance.
 - `frontend/src/components/training/TrainingPanel.multiSeed.test.tsx` — Quality-Lift phase 7 slice 3 — MultiSeedConfigSection tests.
 - `frontend/src/components/training/TrainingPanel.ocrNoise.test.tsx` — Token classification: the "OCR-noise copies" control (More options -> model)
 - `frontend/src/components/training/TrainingPanel.payload.test.tsx` — Payload equivalence for the Train form (UI simplification pass, phase 4).
+- `frontend/src/components/training/TrainingPanel.quickCpu.test.tsx` — Phase 7l: the "Quick real run (CPU)" card on Train.
 - `frontend/src/components/training/TrainingPanel.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/WarmStartDeltaChart.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/WhyThisPlanPanel.test.tsx` — _(no docstring)_
+- `frontend/src/components/training/quickCpuRun.test.ts` — _(no docstring)_
 - `frontend/src/components/training/timeLimit.test.ts` — _(no docstring)_
 - `frontend/src/components/training/trainingPanelUtils.test.ts` — _(no docstring)_
 - `frontend/src/components/video/TabVideoLink.test.tsx` — _(no docstring)_

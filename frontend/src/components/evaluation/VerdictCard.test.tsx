@@ -777,3 +777,48 @@ describe('HowItsScoredCard', () => {
         expect(screen.queryByTestId('how-scored-settings-body')).toBeNull();
     });
 });
+
+describe('phase 7l: a quick CPU run on the Verdict card', () => {
+    const QUICK_RESULT: VerdictResultLike = {
+        ...QA,
+        id: 4001,
+        details: { dataset: { rows_available: 21, max_samples: 100 }, inference: { samples: 21, max_new_tokens_requested: 64 } },
+    };
+    const SIZING_LINE = '21 paired rows can show a change of about 30 pts in F1 or more (95% confidence, 80% power).';
+    const quickLift = (verdict: 'better' | 'within_noise') => ({
+        ...LIFT_OK,
+        dataset_name: 'test',
+        trained: { ...LIFT_OK.trained, eval_result_id: 4001 },
+        metric_lifts: [{
+            metric_id: 'f1', baseline_value: 0.1, trained_value: 0.22, absolute_delta: 0.12,
+            relative_delta_pct: 120, direction: 'improved', is_headline: true,
+            evidence: {
+                n: 21, better: 9, worse: 2, same: 10, mean_diff: 0.12, ci_low: verdict === 'better' ? 0.02 : -0.01,
+                ci_high: 0.22, verdict,
+                sizing: { basis: 'paired', metric_id: 'f1', n: 21, score_kind: 'continuous', sd: 0.3, detectable_gap: 0.3, target_gap: 0.05, rows_needed: 300, enough: false, degenerate: null, confidence: 0.95, power: 0.8, line: SIZING_LINE },
+            },
+        }],
+    });
+
+    beforeEach(() => apiMock.get.mockReset());
+
+    it('says what the run is and always shows what the rows can detect, the verdict wording unchanged', async () => {
+        const fetchLift = vi.fn().mockResolvedValue(quickLift('better'));
+        renderCard([QUICK_RESULT], null, { fetchLift, fetchResults: vi.fn().mockResolvedValue([]), quickRun: { steps: 60 } });
+        const note = await screen.findByTestId('verdict-lift-builtin-quick-run');
+        expect(note).toHaveTextContent(
+            'Quick run: 60 steps on CPU, scored on 21 test rows (max 64 new tokens). A real before/after on a small set: it shows direction; the line below says what 21 rows can detect.',
+        );
+        // Shown even next to a "better" verdict (normally only when unproven).
+        expect(screen.getByTestId('verdict-lift-builtin-sizing')).toHaveTextContent(SIZING_LINE);
+        expect(screen.getByTestId('verdict-lift-builtin-evidence')).toHaveAttribute('data-verdict', 'better');
+    });
+
+    it('a run without the preset gets neither line', async () => {
+        const fetchLift = vi.fn().mockResolvedValue(quickLift('better'));
+        renderCard([QUICK_RESULT], null, { fetchLift, fetchResults: vi.fn().mockResolvedValue([]) });
+        await screen.findByTestId('verdict-lift-builtin-evidence');
+        expect(screen.queryByTestId('verdict-lift-builtin-quick-run')).toBeNull();
+        expect(screen.queryByTestId('verdict-lift-builtin-sizing')).toBeNull();
+    });
+});
