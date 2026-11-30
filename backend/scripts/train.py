@@ -2225,7 +2225,11 @@ def _run_training_attempt(
         eval_steps_auto_requested,
     )
 
-    auto_eval_cadence_on = eval_steps_auto_requested(config)
+    # A step-capped run (``max_steps``, e.g. the quick CPU preset) keeps its stored cadence: the auto
+    # cadence over a 60-step run would validate + checkpoint every few steps.
+    auto_eval_cadence_on = eval_steps_auto_requested(config) and resolve_max_steps(config) is None and (
+        str(config.get("run_preset") or "") != "quick_cpu"
+    )
     lr_scheduler = str(config.get("lr_scheduler", "cosine"))
     optimizer = str(config.get("optimizer", "adamw_torch"))
     seed = _coerce_int(config.get("seed"), args.seed, minimum=0)

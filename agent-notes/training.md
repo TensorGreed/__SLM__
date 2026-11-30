@@ -472,7 +472,8 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   local runs.
 - **`max_steps`** (TrainingConfig, opt-in, ge 1; `train.resolve_max_steps`): caps the HF trainer; the report's
   `epochs` is the trainer's actual `state.epoch` and it records `max_steps`. The token-classification script
-  ignores it.
+  ignores it. A step-capped run never gets the auto eval cadence (`eval_steps_auto`, S7-e): it keeps the stored
+  `eval_steps` / `save_steps`.
 - **Preset** (`run_preset: "quick_cpu"`; the frontend's `QUICK_CPU_PRESET` in `components/training/quickCpuRun.ts`,
   laid over the form's own body, minus `parallel_seeds`): `training_mode: sft, max_steps: 60, use_lora: true,
   optimizer: adamw_torch, num_seeds: 1, seeds: null, training_runtime_id: builtin.local_process,
@@ -528,7 +529,10 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   (`training_service.write_live_progress`, atomic; cleared before a (re)start in the same dir). The
   `training_start` watcher reads it (`read_live_progress`) after the checkpoint rows and the simulate history:
   a newer step moves the bell ("step 40/216 · loss=1.5000") and its loss replaces the checkpoint's; its total fills
-  in before the plan is saved. It never moves the step back. Tests: `test_watcher_live_progress.py`,
+  in before the plan is saved. It never moves the step back. The runner's own tracked step
+  (`training_command_runner.track_live_metric`) restarts on an `attempt_start` / `oom_retry` /
+  `determinism_fallback` event or a sharp drop (below half and >= 5 steps lower): an in-process retry starts at 0
+  (review round). Tests: `test_watcher_live_progress.py`,
   `test_local_process_runtime.py` (the runner leaves the file).
 - **Cost estimate follows the runtime (A + B)**: `estimate_training_cost` resolves the run's runtime
   (`resolve_training_runtime_id`, so `auto` follows `TRAINING_BACKEND`) and returns `runtime_id` + `simulated`.
@@ -553,14 +557,18 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   `eval_steps_auto: true` when the body names neither `eval_steps` nor `save_steps` and no profile default set them
   (an `eval_steps_auto` the body names wins; `false` is dropped; the key is left out of dumps when unset, so older
   and explicit configs are unchanged). `train.py`'s `on_train_begin` then sets `state.eval_steps = state.save_steps
-  = ceil(planned steps / 10)` (`training_epoch_policy.auto_eval_cadence`: only ever below the stored values, both
-  together so `load_best_model_at_end` still finds every best checkpoint; recorded as
-  `runtime_environment.eval_cadence` and a log line). A 216-step run checks every 22 steps (9 points, was 2). The
+  = max(25, ceil(planned steps / 10))` (`training_epoch_policy.auto_eval_cadence`: only ever below the stored
+  values, never below `AUTO_EVAL_MIN_STEPS` = 25, and a run of at most 50 planned steps keeps the stored values;
+  both together so `load_best_model_at_end` still finds every best checkpoint; recorded as
+  `runtime_environment.eval_cadence` and a log line). A 216-step run checks every 25 steps (8 points, was 2). A
+  step-capped run (`max_steps`, incl. the `quick_cpu` preset) is never marked auto at create (a named
+  `eval_steps_auto` is dropped too) and `train.py` ignores the flag on such a config, so a 60-step quick run keeps
+  its stored cadence instead of validating + checkpointing every 6 steps (review round). The
   config-gap scanner reads the same cadence when the overrides name no `eval_steps` (`_effective_eval_steps`), so it
   no longer warns about a cadence the trainer will fix; tests that exercise the eval-cadence patch seed an explicit
   `eval_steps: 100` override. The Train form leaves both fields out after a prefill from an auto-cadence run
   (`keepAutoEvalCadenceRef`; a saved override or an edit of either field is sent as given) and shows "Auto: about
-  10 checks over the run" under Eval Steps. `train_token_classification.py` ignores the flag. Tests:
+  10 checks over the run (..., never more often than every 25 steps)" under Eval Steps. `train_token_classification.py` ignores the flag. Tests:
   `test_simulated_run_plan_and_eval_cadence.py`, `test_training_config_gap_service.py`,
   `TrainingPanel.evalCadence.test.tsx`.
 
@@ -579,7 +587,8 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   the pairs file's name) too. `capability_summary.dataset` keeps the absolute paths (data, not shown).
 - **Checkpoint paths (J)**: `serialize_checkpoint` adds `display_path` (`checkpoint_display_path`: relative to
   `DATA_DIR/projects/<id>/`, e.g. `experiments/34/checkpoints/step-100.json`; outside `DATA_DIR` the last two
-  parts); `path` stays absolute for API / CLI callers. `CheckpointsPanel` shows `display_path`
+  parts); `path` stays absolute for API / CLI callers (deliberately kept — the UI never shows it). `CheckpointsPanel`
+  shows `display_path`
   (`checkpointShownPath`; an older backend without it: last two parts of `path`).
 - **Run names in local time (S7-i)**: the form's blank-name default and the quick CPU run use
   `runNameStamp()` (`run-YYYY-MM-DD-HHMM`, browser local time; was UTC). Retrain from feedback
@@ -593,7 +602,9 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   (a rerun reads it).
 - **Doctor and `CUDA_VISIBLE_DEVICES` (S0-2)**: `readiness_service` queries `nvidia-smi` for index + uuid and
   lists only the GPUs `CUDA_VISIBLE_DEVICES` leaves visible (index or `GPU-` uuid prefix); set but empty / `-1`
-  → WARN "hides every GPU nvidia-smi sees; training in this process runs on CPU".
+  → WARN "hides every GPU nvidia-smi sees; training in this process runs on CPU" (also a plain index nvidia-smi
+  doesn't list). Ids this check can't match — MIG ids, PCI bus ids, a `GPU-` uuid no line starts with — stay `pass`
+  with `level: "info"` and say "visible devices not resolvable" (CUDA may still use them; review round).
 - **CPU-only install (S0-1)**: README, `backend/requirements.txt`, slm-docs quickstart + install say Linux PyPI
   `torch` is the CUDA build and give `pip install torch --index-url https://download.pytorch.org/whl/cpu` first.
 - Tests: `test_preflight_quiet_notes.py`, `test_checkpoint_display_path.py`, `test_readiness_cuda_visible.py`,

@@ -659,10 +659,6 @@ class DocumentsCorpusAndJudgeTests(unittest.TestCase):
         self.assertEqual(seen[0].runtime_config["eval_judge"]["backend"], "ollama:big-judge")
         self.assertIsNone(seen[1])
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DisplayedRelativeLiftTests(unittest.TestCase):
     def test_no_percentage_off_a_near_zero_base(self):
         from scripts.auto_rag_ab import MIN_BASE_FOR_RELATIVE_LIFT, displayed_relative_lift_pct
@@ -672,3 +668,56 @@ class DisplayedRelativeLiftTests(unittest.TestCase):
         self.assertIsNone(displayed_relative_lift_pct(None, 0.5))
         self.assertAlmostEqual(displayed_relative_lift_pct(0.4, 0.5), 25.0)
         self.assertAlmostEqual(displayed_relative_lift_pct(MIN_BASE_FOR_RELATIVE_LIFT, 0.2), 100.0)
+
+
+class TinyBaseComparisonTests(unittest.TestCase):
+    """run_project_comparison off a base under MIN_BASE_FOR_RELATIVE_LIFT:
+    relative lift is None and the summary print must not crash on it."""
+
+    def test_comparison_with_near_zero_base_does_not_crash(self):
+        import sqlite3
+        from unittest import mock
+
+        from app.config import settings
+        from app.services import auto_rag_service
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_file = tmp_path / "cmp.db"
+            with sqlite3.connect(db_file) as con:
+                con.execute(
+                    "CREATE TABLE experiments (id INTEGER, project_id INTEGER, output_dir TEXT, "
+                    "base_model TEXT, status TEXT, completed_at TEXT)"
+                )
+                con.execute("CREATE TABLE projects (id INTEGER, base_model_name TEXT, runtime_config TEXT)")
+                con.execute("INSERT INTO projects VALUES (7, 'tiny/base', NULL)")
+            prepared = tmp_path / "projects" / "7" / "prepared"
+            prepared.mkdir(parents=True)
+            row = {"question": "What is the capital?", "answer": "Paris"}
+            (prepared / "train.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+            (prepared / "val.jsonl").write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
+
+            def fake_eval(*, with_rag, val_rows, **_kw):
+                score = 0.6 if with_rag else 0.05  # base under the 0.1 floor
+                records = [
+                    {"question": r["question"], "reference": r["answer"], "generated": "x", "f1": score,
+                     "retrieved_row_count": 1, "retrieved_sources": []}
+                    for r in val_rows
+                ]
+                return [score] * len(val_rows), records
+
+            with mock.patch.object(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_file}"), \
+                    mock.patch.object(settings, "DATA_DIR", tmp_path), \
+                    mock.patch.object(auto_rag_service, "qa_index_is_current", lambda _p: True), \
+                    mock.patch.object(harness, "evaluate_with_inference", fake_eval), \
+                    mock.patch.object(harness, "_judge_comparison_rows", lambda *a, **k: None):
+                payload = harness.run_project_comparison(7, base_only=True)
+
+        summary = payload["summary"]
+        self.assertIsNone(summary["relative_lift_pct"])
+        self.assertAlmostEqual(summary["absolute_lift"], 0.55)
+        self.assertAlmostEqual(summary["off_mean_f1"], 0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()

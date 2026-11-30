@@ -1532,7 +1532,9 @@ def run_project_comparison(
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[harness] wrote comparison to {cache_path}")
-    print(f"[harness] off_mean={off_mean:.4f}  on_mean={on_mean:.4f}  lift={lift:.2f}%")
+    # ``lift`` is None off a near-zero base (displayed_relative_lift_pct).
+    lift_text = f"{lift:.2f}%" if lift is not None else f"n/a (base under {MIN_BASE_FOR_RELATIVE_LIFT}; absolute {on_mean - off_mean:+.4f})"
+    print(f"[harness] off_mean={off_mean:.4f}  on_mean={on_mean:.4f}  lift={lift_text}")
     if judge_summary:
         print(
             f"[harness] judge={judge_summary['judge']}  "

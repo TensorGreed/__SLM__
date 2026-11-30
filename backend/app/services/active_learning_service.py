@@ -155,14 +155,33 @@ def _detect_failure(preview_row: dict[str, Any]) -> tuple[bool, str, float | Non
 # ─────────────────────────────────────────────────────────────────────
 
 
+HELD_OUT_ONLY_MESSAGE = (
+    "This run's eval results are all on held-out rows (the test split, an eval set or a benchmark). "
+    "Those rows must never become training data — run an eval on the validation split to get "
+    "failing examples to add."
+)
+
+
+def _is_held_out_result(eval_result: EvalResult) -> bool:
+    """True when the result's rows are held out from training (``is_held_out_eval_name`` on the
+    result's dataset name or the dataset name its details record)."""
+    from app.services.eval_set_service import is_held_out_eval_name
+
+    details = eval_result.details if isinstance(eval_result.details, dict) else {}
+    dataset_meta = details.get("dataset") if isinstance(details.get("dataset"), dict) else {}
+    return is_held_out_eval_name(eval_result.dataset_name) or is_held_out_eval_name(dataset_meta.get("name"))
+
+
 async def _get_latest_eval_result(
     db: AsyncSession,
     project_id: int,
     experiment_id: int,
-) -> EvalResult | None:
-    """Fetch the most recent EvalResult for an experiment in this
-    project. Returns None if the experiment is missing or has no
-    eval results yet."""
+) -> tuple[EvalResult | None, bool]:
+    """``(result, held_out_skipped)``: the most recent EvalResult for an experiment in this project
+    whose rows are NOT held out (``_is_held_out_result``) — failing rows from it get appended to
+    training data, so a test-split / eval-set / benchmark result never qualifies. ``held_out_skipped``
+    is True when the experiment has results but every one is held out. ``(None, False)`` if the
+    experiment is missing or has no eval results yet."""
     exp_result = await db.execute(
         select(Experiment).where(
             Experiment.id == experiment_id,
@@ -170,14 +189,19 @@ async def _get_latest_eval_result(
         )
     )
     if exp_result.scalar_one_or_none() is None:
-        return None
+        return None, False
     eval_q = await db.execute(
         select(EvalResult).where(default_eval_results_clause())
         .where(EvalResult.experiment_id == experiment_id)
         .order_by(EvalResult.id.desc())
-        .limit(1)
     )
-    return eval_q.scalar_one_or_none()
+    held_out_skipped = False
+    for eval_result in eval_q.scalars().all():
+        if _is_held_out_result(eval_result):
+            held_out_skipped = True
+            continue
+        return eval_result, False
+    return None, held_out_skipped
 
 
 async def propose_active_learning_batch(
@@ -197,7 +221,7 @@ async def propose_active_learning_batch(
     """
     cap = max(1, min(MAX_PROPOSE_ROWS, int(max_rows or DEFAULT_PROPOSE_ROWS)))
 
-    eval_result = await _get_latest_eval_result(db, project_id, experiment_id)
+    eval_result, held_out_only = await _get_latest_eval_result(db, project_id, experiment_id)
     if eval_result is None:
         return {
             "eval_result_id": None,
@@ -206,7 +230,8 @@ async def propose_active_learning_batch(
             "total_failures": 0,
             "total_predictions": 0,
             "max_rows": cap,
-            "message": "No eval result found for this experiment yet.",
+            "held_out_only": held_out_only,
+            "message": HELD_OUT_ONLY_MESSAGE if held_out_only else "No eval result found for this experiment yet.",
         }
 
     details = dict(eval_result.details or {})
@@ -404,8 +429,11 @@ async def promote_active_learning_batch(
     if project_q.scalar_one_or_none() is None:
         raise ValueError(f"project_not_found:{project_id}")
 
-    eval_result = await _get_latest_eval_result(db, project_id, experiment_id)
+    eval_result, held_out_only = await _get_latest_eval_result(db, project_id, experiment_id)
     if eval_result is None:
+        if held_out_only:
+            # The API answers 400 with this message: held-out rows never become training data.
+            raise ValueError(HELD_OUT_ONLY_MESSAGE)
         raise ValueError(f"eval_result_not_found:{experiment_id}")
 
     details = dict(eval_result.details or {})

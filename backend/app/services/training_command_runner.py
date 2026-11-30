@@ -128,6 +128,37 @@ def _parse_training_event_line(line: str) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
+# ``train.py`` events after which the trainer starts over at step 0 in the same process (a new attempt,
+# an OOM retry, the non-deterministic fallback): the live step must restart with it.
+ATTEMPT_RESTART_EVENTS = frozenset({"attempt_start", "oom_retry", "determinism_fallback"})
+# A streamed step this far below the tracked one (less than half of it, and at least this many steps
+# lower) is a restarted attempt, not a stray line.
+LIVE_STEP_RESTART_MIN_DROP = 5
+
+
+def reset_live_progress(live_metric: dict, progress: dict) -> None:
+    """Forget the tracked step / loss (a new attempt starts at step 0); the total stays."""
+    live_metric.clear()
+    progress["step"] = None
+
+
+def track_live_metric(live_metric: dict, progress: dict, metric: dict) -> None:
+    """Fold one streamed metric (``step`` an int) into the live progress. Steps only move forward —
+    except a sharp drop (below half the tracked step and at least ``LIVE_STEP_RESTART_MIN_DROP``
+    lower), which is an in-process retry restarting at 0: the tracking restarts with it."""
+    step = int(metric["step"])
+    tracked = int(live_metric.get("step") or 0)
+    if tracked and step < tracked / 2 and tracked - step >= LIVE_STEP_RESTART_MIN_DROP:
+        reset_live_progress(live_metric, progress)
+        tracked = 0
+    progress["step"] = max(progress["step"] or 0, step)
+    if step >= tracked:
+        live_metric["step"] = step
+        for key in ("train_loss", "epoch"):
+            if metric.get(key) is not None:
+                live_metric[key] = metric[key]
+
+
 Publisher = Callable[[dict], Awaitable[None]]
 
 
@@ -336,12 +367,7 @@ async def run_training_command(
                 progress["step"] = max(progress["step"] or 0, bar_tracker.step or 0)
             metric = _parse_training_metric_line(text_line, experiment_id)
             if metric is not None and isinstance(metric.get("step"), int):
-                progress["step"] = max(progress["step"] or 0, int(metric["step"]))
-                if int(metric["step"]) >= int(live_metric.get("step") or 0):
-                    live_metric["step"] = int(metric["step"])
-                    for key in ("train_loss", "epoch"):
-                        if metric.get(key) is not None:
-                            live_metric[key] = metric[key]
+                track_live_metric(live_metric, progress, metric)
             if metric is not None:
                 signature = json.dumps(metric, sort_keys=True, ensure_ascii=False)
                 if signature == last_metric_signature:
@@ -353,6 +379,9 @@ async def run_training_command(
             stream_event = _parse_training_event_line(text_line)
             if isinstance(stream_event, dict):
                 event_type = str(stream_event.get("event", "")).strip().lower()
+                if event_type in ATTEMPT_RESTART_EVENTS:
+                    # An in-process retry restarts the trainer at step 0: drop the old attempt's step.
+                    reset_live_progress(live_metric, progress)
                 if event_type == "epoch_end":
                     epoch_value = stream_event.get("epoch")
                     _queue_log(

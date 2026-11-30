@@ -206,9 +206,10 @@ class TrainingConfigGapTests(unittest.TestCase):
         sig = _signal_by_id(body, "training_config.eval_cadence_too_sparse")
         assert sig is not None
         self.assertEqual(sig["severity"], "ok")
-        # 108 rows, auto epochs: 8 epochs x 27 steps = 216 steps -> every 22 steps, 9 checks.
+        # 108 rows, auto epochs: 8 epochs x 27 steps = 216 steps -> every 25 steps (216/10 = 22, floored
+        # to AUTO_EVAL_MIN_STEPS), 8 checks.
         self.assertEqual(sig["context"]["total_steps"], 216)
-        self.assertEqual(sig["context"]["eval_steps"], 22)
+        self.assertEqual(sig["context"]["eval_steps"], 25)
         self.assertTrue(sig["context"]["eval_steps_auto"])
         self.assertGreaterEqual(sig["context"]["eval_observations"], 3)
 

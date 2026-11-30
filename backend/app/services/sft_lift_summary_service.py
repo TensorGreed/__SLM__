@@ -145,6 +145,22 @@ class _ExperimentEval:
     metrics: dict[str, float] = field(default_factory=dict)
 
 
+# Built-in split names that read the same rows (``evaluation_service._dataset_types_for_name``).
+_SPLIT_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("test", "gold_test"),
+    ("validation", "val", "gold_dev", "dev"),
+)
+
+
+def _split_aliases(name: str) -> list[str]:
+    """``name`` first, then the other names of the same built-in split; just ``[name]`` otherwise."""
+    key = str(name or "").strip().lower()
+    for group in _SPLIT_ALIAS_GROUPS:
+        if key in group:
+            return [name] + [alias for alias in group if alias != key]
+    return [name]
+
+
 async def _latest_baseline_experiment_eval(
     db: AsyncSession, project_id: int, base_model: str | None = None, dataset_name: str | None = None,
 ) -> _ExperimentEval | None:
@@ -713,12 +729,17 @@ async def compute_sft_lift_summary(
         trained = await _prefer_test_split(db, trained)
     cross_requested = bool(dataset_name and base_dataset_name and base_dataset_name != dataset_name)
     baseline = None
-    if trained is not None and not dataset_name and trained.eval_result.dataset_name:
-        # Pair like for like: the base model's result on the split the fine-tuned side used.
-        baseline = await _latest_baseline_experiment_eval(
-            db, project_id, trained.experiment.base_model, str(trained.eval_result.dataset_name),
-        )
-    if baseline is None:
+    like_for_like = bool(trained is not None and not dataset_name and trained.eval_result.dataset_name)
+    if like_for_like:
+        # Pair like for like: the base model's result on the split the fine-tuned side used (or one of
+        # that split's aliases). No match -> no baseline: a base score on another split is not a lift bar.
+        for split_alias in _split_aliases(str(trained.eval_result.dataset_name)):
+            baseline = await _latest_baseline_experiment_eval(
+                db, project_id, trained.experiment.base_model, split_alias,
+            )
+            if baseline is not None:
+                break
+    if baseline is None and not like_for_like:
         baseline = await _latest_baseline_experiment_eval(
             db, project_id, trained.experiment.base_model if trained else None,
             base_dataset_name if cross_requested else dataset_name,

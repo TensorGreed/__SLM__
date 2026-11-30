@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { evidenceNote, heldBackByMcNemar, intervalText, liftDisplay, mcnemarText, preGuardNote, shortEvidenceText, vsCurrentText, type LiftEvidence } from './liftEvidence';
+import { clippedRange, evidenceNote, heldBackByMcNemar, intervalText, liftDisplay, mcnemarText, preGuardNote, shortEvidenceText, vsCurrentText, type LiftEvidence } from './liftEvidence';
 
 // 4 better / 0 worse on 50 correct / incorrect rows: the interval alone excludes 0, exact McNemar p = 0.125.
 const fourOh: LiftEvidence = {
@@ -90,6 +90,13 @@ describe('interval clipping (app fixes slice 1)', () => {
     it('never shows a change past +1 / −1 on a 0–1 score, even from stored evidence', () => {
         expect(intervalText({ verdict: 'better', ci_low: 0.612, ci_high: 1.051 })).toBe('95% range +0.612 to +1.000');
         expect(intervalText({ verdict: 'worse', ci_low: -1.2, ci_high: -0.3 })).toBe('95% range −1.000 to −0.300');
+        expect(intervalText({ verdict: 'better', ci_low: 0.612, ci_high: 1.0, ci_clipped: true })).toBe('95% range +0.612 to +1.000');
+    });
+
+    it('leaves an interval the server marked unclipped as sent (a score not on 0–1)', () => {
+        expect(intervalText({ verdict: 'better', ci_low: 0.5, ci_high: 2.25, ci_clipped: false })).toBe('95% range +0.500 to +2.250');
+        expect(clippedRange(-3, 1.5, false)).toBe('−3.000 to +1.500');
+        expect(clippedRange(-3, 1.5)).toBe('−1.000 to +1.000');
     });
 });
 

@@ -304,6 +304,31 @@ class SftLiftSummaryServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload["eval_split_is_test"])
         self.assertEqual(payload["eval_split_label"], "validation examples")
 
+    async def test_baseline_pairs_through_a_split_alias(self):
+        """Review round: a fine-tuned result on ``gold_test`` pairs with the base result on ``test``."""
+        project_id = await self._new_project()
+        base_id = await self._add_experiment(project_id, name="Baseline", is_baseline=True, metrics=None)
+        tuned_id = await self._add_experiment(project_id, name="trained-1", is_baseline=False, metrics=None)
+        await self._add_eval(base_id, "test", {"exact_match": 0.2})
+        await self._add_eval(tuned_id, "gold_test", {"exact_match": 0.5})
+        async with self.session_factory() as db:
+            payload = await compute_sft_lift_summary(db, project_id)
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["baseline"]["dataset_name"], "test")
+        self.assertEqual(payload["trained"]["dataset_name"], "gold_test")
+
+    async def test_no_baseline_on_the_same_split_means_no_baseline(self):
+        """Review round: a base result on another split is never the bar (no any-split fallback)."""
+        project_id = await self._new_project()
+        base_id = await self._add_experiment(project_id, name="Baseline", is_baseline=True, metrics=None)
+        tuned_id = await self._add_experiment(project_id, name="trained-1", is_baseline=False, metrics=None)
+        await self._add_eval(base_id, "validation", {"exact_match": 0.2})
+        await self._add_eval(tuned_id, "test", {"exact_match": 0.5})
+        async with self.session_factory() as db:
+            payload = await compute_sft_lift_summary(db, project_id)
+        self.assertEqual(payload["status"], "no_baseline")
+        self.assertIsNone(payload["baseline"])
+
     async def test_skips_failed_and_cancelled_trained_experiments(self):
         project_id = await self._new_project()
         await self._add_experiment(

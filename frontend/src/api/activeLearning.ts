@@ -28,6 +28,9 @@ export interface ActiveLearningProposal {
     dataset_name?: string | null;
     promoted_count: number;
     message?: string;
+    /** True when every eval result of the run is on held-out rows (test split / eval set / benchmark):
+     *  those never become training data, so there is nothing to propose. ``message`` says why. */
+    held_out_only?: boolean;
 }
 
 export interface ActiveLearningPromoteResult {

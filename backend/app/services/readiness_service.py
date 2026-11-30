@@ -44,6 +44,12 @@ def _visible_gpu_lines(nvidia_smi_lines: list[str], visible: list[str] | None) -
     return out
 
 
+def _unresolvable_visible_ids(visible: list[str] | None) -> list[str]:
+    """The ``CUDA_VISIBLE_DEVICES`` entries this check can't match to an nvidia-smi line by index or
+    ``GPU-`` UUID prefix by shape: MIG ids (``MIG-...``), PCI bus ids and other forms CUDA may accept."""
+    return [v for v in (visible or []) if not v.isdigit() and not v.startswith("GPU-")]
+
+
 async def get_project_readiness(project_id: int) -> Dict[str, Any]:
     """Validate GPU, dependencies, paths, and secrets for a project."""
     
@@ -68,6 +74,20 @@ async def get_project_readiness(project_id: int) -> Dict[str, Any]:
                     gpu_check["message"] = f"Detected: {'; '.join(gpus)}"
                     if visible is not None:
                         gpu_check["message"] += f" (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')})"
+                elif visible and (
+                    _unresolvable_visible_ids(visible)
+                    or any(v.startswith("GPU-") for v in visible)
+                ):
+                    # MIG / UUID / PCI ids that don't match an nvidia-smi line: CUDA may still resolve them,
+                    # so this is not "hides every GPU" — say what is known and don't warn.
+                    gpu_check["status"] = "pass"
+                    gpu_check["level"] = "info"
+                    all_gpus = _visible_gpu_lines(result.stdout.strip().splitlines(), None)
+                    gpu_check["message"] = (
+                        f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')!r}: visible devices not "
+                        f"resolvable to the {len(all_gpus)} GPU(s) nvidia-smi lists (MIG, UUID or PCI ids); "
+                        "CUDA may still use them."
+                    )
                 else:
                     gpu_check["status"] = "warn"
                     gpu_check["message"] = (

@@ -72,3 +72,19 @@ def test_doctor_unset_lists_all_gpus():
     gpu = _readiness({})
     assert gpu["status"] == "pass"
     assert "Card Zero" in gpu["message"] and "Card One" in gpu["message"]
+
+
+def test_unresolvable_visible_ids_are_info_not_hidden():
+    """Review round: MIG / unknown-UUID / PCI ids may still resolve in CUDA; never claim "hides every GPU"."""
+    for value in ("MIG-1234abcd-5678", "GPU-ffff9999", "0000:01:00.0"):
+        gpu = _readiness({"CUDA_VISIBLE_DEVICES": value})
+        assert gpu["status"] == "pass", value
+        assert gpu.get("level") == "info", value
+        assert "visible devices not resolvable" in gpu["message"], value
+        assert "hides every GPU" not in gpu["message"], value
+
+
+def test_an_out_of_range_index_still_warns():
+    gpu = _readiness({"CUDA_VISIBLE_DEVICES": "7"})
+    assert gpu["status"] == "warn"
+    assert "hides every GPU" in gpu["message"]

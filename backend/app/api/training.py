@@ -4882,7 +4882,11 @@ def _mark_eval_cadence_auto(
     ``save_steps`` and no domain profile default set them. The trainer then checks about 10 times over the
     run it plans (``training_epoch_policy.auto_eval_cadence``). A request that names ``eval_steps_auto``
     keeps its value (the Train form sends it after a prefill from an auto-cadence run); ``false`` is dropped
-    so the stored config stays as before."""
+    so the stored config stays as before. A step-capped run (``max_steps``, e.g. the ``quick_cpu`` preset)
+    never gets the auto cadence: it keeps its stored cadence instead of validating every few steps."""
+    if str(config_payload.get("run_preset") or "") == "quick_cpu" or config_payload.get("max_steps"):
+        config_payload.pop("eval_steps_auto", None)
+        return
     if "eval_steps_auto" in provided_config_fields:
         if config_payload.get("eval_steps_auto") is not True:
             config_payload.pop("eval_steps_auto", None)

@@ -99,22 +99,26 @@ def resolve_auto_epochs(
 # records ``eval_steps_auto: true`` and the trainer checks about ``AUTO_EVAL_CHECKS`` times instead. Both
 # move together (``load_best_model_at_end`` needs every eval step to be a save step, so the best checkpoint
 # stays loadable); the cadence only ever shrinks, so a long run keeps the stored 100. An explicit
-# ``eval_steps`` / ``save_steps`` is always kept.
+# ``eval_steps`` / ``save_steps`` is always kept. The auto cadence never goes below ``AUTO_EVAL_MIN_STEPS``
+# (each check is a validation pass + a checkpoint), and a run of at most twice that many steps keeps the
+# stored values.
 AUTO_EVAL_CHECKS = 10
+AUTO_EVAL_MIN_STEPS = 25
 
 
 def auto_eval_cadence(*, total_steps: int, eval_steps: int, save_steps: int) -> dict[str, Any] | None:
-    """``{"eval_steps", "save_steps", "total_steps"}`` scaled to about ``total_steps / AUTO_EVAL_CHECKS``,
-    or ``None`` when the stored cadence already gives that many checks (or the total is unknown)."""
+    """``{"eval_steps", "save_steps", "total_steps"}`` scaled to about ``total_steps / AUTO_EVAL_CHECKS``
+    (never below ``AUTO_EVAL_MIN_STEPS``), or ``None`` when the stored cadence already gives that many checks,
+    the run is at most ``2 * AUTO_EVAL_MIN_STEPS`` steps, or the total is unknown."""
     try:
         total = int(total_steps)
         current_eval = max(1, int(eval_steps))
         current_save = max(1, int(save_steps))
     except (TypeError, ValueError):
         return None
-    if total <= 0:
+    if total <= 2 * AUTO_EVAL_MIN_STEPS:
         return None
-    target = max(1, math.ceil(total / AUTO_EVAL_CHECKS))
+    target = max(AUTO_EVAL_MIN_STEPS, math.ceil(total / AUTO_EVAL_CHECKS))
     if target >= current_eval and target >= current_save:
         return None
     cadence = min(target, current_eval, current_save)

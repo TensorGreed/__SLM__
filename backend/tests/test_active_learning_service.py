@@ -99,6 +99,7 @@ class ActiveLearningServiceTests(unittest.IsolatedAsyncioTestCase):
     async def _seed_project_with_eval_result(
         self,
         passes: list[bool],
+        dataset_name: str = "validation",
     ) -> tuple[int, int, int]:
         """Create a project + experiment + eval result wired to a
         gold JSONL on disk. Returns (project_id, experiment_id,
@@ -142,7 +143,7 @@ class ActiveLearningServiceTests(unittest.IsolatedAsyncioTestCase):
             preview = _build_predictions_preview(passes)
             eval_result = EvalResult(
                 experiment_id=exp.id,
-                dataset_name="test",
+                dataset_name=dataset_name,
                 eval_type="exact_match",
                 metrics={"exact_match": sum(passes) / len(passes)},
                 details={
@@ -332,6 +333,48 @@ class ActiveLearningServiceTests(unittest.IsolatedAsyncioTestCase):
                     db, project_id=project_id, experiment_id=99999,
                     row_indexes=[0],
                 )
+
+    # ── held-out results never feed training (review round) ─────────
+
+    async def test_held_out_only_results_are_refused(self):
+        project_id, exp_id, _ = await self._seed_project_with_eval_result(
+            passes=[False, False, True, True], dataset_name="test",
+        )
+        async with self.session_factory() as db:
+            payload = await propose_active_learning_batch(
+                db, project_id=project_id, experiment_id=exp_id, max_rows=10,
+            )
+            self.assertEqual(payload["candidates"], [])
+            self.assertTrue(payload["held_out_only"])
+            self.assertIn("held-out", payload["message"])
+            with self.assertRaisesRegex(ValueError, "held-out rows"):
+                await promote_active_learning_batch(
+                    db, project_id=project_id, experiment_id=exp_id, row_indexes=[0],
+                )
+        synthetic_dir = self.tmp_root / "projects" / str(project_id) / "synthetic"
+        self.assertFalse(any(synthetic_dir.glob("*.jsonl")) if synthetic_dir.exists() else False)
+
+    async def test_a_non_held_out_result_is_preferred_over_a_newer_test_result(self):
+        project_id, exp_id, val_id = await self._seed_project_with_eval_result(
+            passes=[True, False, True, True], dataset_name="validation",
+        )
+        async with self.session_factory() as db:
+            db.add(EvalResult(
+                experiment_id=exp_id, dataset_name="test", eval_type="exact_match",
+                metrics={"exact_match": 0.0},
+                details={"predictions_preview": _build_predictions_preview([False, False, False, False])},
+            ))
+            await db.commit()
+        async with self.session_factory() as db:
+            payload = await propose_active_learning_batch(
+                db, project_id=project_id, experiment_id=exp_id, max_rows=10,
+            )
+            self.assertEqual(payload["eval_result_id"], val_id)
+            self.assertEqual([c["row_index"] for c in payload["candidates"]], [1])
+            result = await promote_active_learning_batch(
+                db, project_id=project_id, experiment_id=exp_id, row_indexes=[1],
+            )
+        self.assertEqual(result["promoted_count"], 1)
 
 
 if __name__ == "__main__":

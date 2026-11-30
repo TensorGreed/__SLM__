@@ -197,7 +197,7 @@ export function evidenceNote(
     options: { trained: boolean; unit: string },
 ): { label: string; text: string } {
     const range = ev.mean_diff !== null && ev.ci_low !== null && ev.ci_high !== null
-        ? `average change ${signedScore(ev.mean_diff)} ${options.unit} per row, 95% range ${clippedRange(ev.ci_low, ev.ci_high)}`
+        ? `average change ${signedScore(ev.mean_diff)} ${options.unit} per row, 95% range ${clippedRange(ev.ci_low, ev.ci_high, ev.ci_clipped !== false)}`
         : null;
     if (ev.verdict === 'too_few_rows') {
         return {
@@ -255,17 +255,19 @@ export function shortEvidenceText(ev: Pick<LiftEvidence, 'verdict' | 'better' | 
 
 /** The paired interval on one line, in the card's own per-row units: "95% range +0.060 to +0.160".
  *  Empty when the server sent no interval or there were too few rows to compute one (phase 7i). */
-export function intervalText(ev: Pick<LiftEvidence, 'verdict' | 'ci_low' | 'ci_high'>): string {
+export function intervalText(ev: Pick<LiftEvidence, 'verdict' | 'ci_low' | 'ci_high' | 'ci_clipped'>): string {
     if (ev.verdict === 'too_few_rows') return '';
     if (typeof ev.ci_low !== 'number' || typeof ev.ci_high !== 'number') return '';
-    return `95% range ${clippedRange(ev.ci_low, ev.ci_high)}`;
+    return `95% range ${clippedRange(ev.ci_low, ev.ci_high, ev.ci_clipped !== false)}`;
 }
 
-/** "+0.060 to +0.160". Lift evidence is on 0–1 per-row scores, so a change can't leave −1…+1;
- *  the server clips the interval (``ci_clipped``) and this also clips evidence stored before it did. */
-export function clippedRange(low: number, high: number): string {
-    const clip = (v: number) => Math.min(1, Math.max(-1, v));
-    return `${signedScore(clip(low))} to ${signedScore(clip(high))}`;
+/** "+0.060 to +0.160". ``clip`` (callers pass ``ev.ci_clipped !== false``) clamps to −1…+1: a change in a
+ *  0–1 per-row score can't leave it. The server clips the interval itself and says so (``ci_clipped``);
+ *  evidence stored before it did has no key and is clamped here. ``ci_clipped: false`` means the server
+ *  sent the interval as is (possibly a score not on 0–1), so it is shown unclamped. */
+export function clippedRange(low: number, high: number, clip = true): string {
+    const bound = (v: number) => (clip ? Math.min(1, Math.max(-1, v)) : v);
+    return `${signedScore(bound(low))} to ${signedScore(bound(high))}`;
 }
 
 /** Stored evidence (a Job result, a sweep arm, a passages record) written before the exact McNemar

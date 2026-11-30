@@ -29,6 +29,7 @@ Groups, in the order the panel renders them:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -1448,28 +1449,92 @@ def _row_question(row: Any) -> str:
     return value if isinstance(value, str) and value.strip() else ""
 
 
+# Fields that carry the material a question is asked ABOUT (a passage, a document, the input text).
+# The same question over a different passage is a different example (a templated question), not a leak.
+_QUESTION_CONTEXT_KEYS: tuple[str, ...] = (
+    "context", "contexts", "passage", "passages", "document", "documents", "row_context",
+)
+# A question asked by at least this many rows of the indexed (training) side is a template
+# ("What is the total amount?"), not one example: the question-side check skips it.
+QUESTION_TEMPLATE_MIN_ROWS = 3
+
+
+def _row_question_context(row: Any) -> str:
+    """A canonical string of the row's context-like fields (``_QUESTION_CONTEXT_KEYS``, a string
+    ``input``, and every ``input.*`` other than ``question``); "" when it has none."""
+    if not isinstance(row, dict):
+        return ""
+    parts: dict[str, Any] = {}
+    for key in _QUESTION_CONTEXT_KEYS:
+        value = row.get(key)
+        if value not in (None, "", [], {}):
+            parts[key] = value
+    inp = row.get("input")
+    if isinstance(inp, str) and inp.strip():
+        parts["input"] = inp
+    elif isinstance(inp, dict):
+        for key, value in inp.items():
+            if key == "question" or value in (None, "", [], {}):
+                continue
+            parts[f"input.{key}"] = value
+    if not parts:
+        return ""
+    try:
+        return json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(parts)
+
+
 def _build_question_index(
     rows: list[dict[str, Any]], boilerplate: frozenset[str] = frozenset()
 ) -> dict[str, Any] | None:
     """Leakage index over the rows' questions alone (``_row_question``); None when no row has one.
     The question-side check catches an answer-key / test row that asks a training question with a
-    reworded answer — the whole-row match misses it because the answers differ."""
-    questions = [{"question": q} for q in (_row_question(r) for r in rows) if q]
+    reworded answer — the whole-row match misses it because the answers differ. Also records each
+    indexed question's context (``_row_question_context``) and how many rows ask it, so
+    ``_match_question`` can tell a templated question from a repeated example."""
+    questions: list[dict[str, Any]] = []
+    contexts: list[str] = []
+    for row in rows:
+        q = _row_question(row)
+        if q:
+            questions.append({"question": q})
+            contexts.append(_row_question_context(row))
     if not questions:
         return None
-    return _build_leakage_index(questions, boilerplate)
+    index = _build_leakage_index(questions, boilerplate)
+    counts: dict[str, int] = {}
+    for text in index["texts"]:
+        norm = _normalise_for_exact(text)
+        counts[norm] = counts.get(norm, 0) + 1
+    index["contexts"] = contexts
+    index["question_counts"] = counts
+    return index
 
 
 def _match_question(
     row: dict[str, Any], question_index: dict[str, Any] | None
 ) -> tuple[str | None, float, int, str]:
     """``(match_kind, jaccard, idx, question)`` for the row's question against ``question_index``:
-    ``question_exact`` / ``question_near_duplicate``, or ``(None, 0.0, -1, question)``."""
+    ``question_exact`` / ``question_near_duplicate``, or ``(None, 0.0, -1, question)``.
+
+    Not a leak (``None``): a templated question — the matched question is asked by at least
+    ``QUESTION_TEMPLATE_MIN_ROWS`` indexed rows — or a row whose context (passage / document /
+    input) differs from the matched row's: the same question over different material."""
     question = _row_question(row)
     if question_index is None or not question:
         return None, 0.0, -1, question
     kind, jacc, idx = _match_row_against_index(question, question_index)
     if kind is None:
+        return None, 0.0, -1, question
+    counts = question_index.get("question_counts") or {}
+    matched_norm = _normalise_for_exact(question_index["texts"][idx]) if idx >= 0 else ""
+    if counts.get(matched_norm, 0) >= QUESTION_TEMPLATE_MIN_ROWS:
+        return None, 0.0, -1, question
+    row_context = _row_question_context(row)
+    contexts = question_index.get("contexts") or []
+    matched_context = contexts[idx] if 0 <= idx < len(contexts) else ""
+    if row_context and row_context != matched_context:
         return None, 0.0, -1, question
     return ("question_exact" if kind == "exact" else "question_near_duplicate"), jacc, idx, question
 

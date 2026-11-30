@@ -161,6 +161,16 @@ export default function ActiveLearningPanel({
         );
     }
 
+    // Held-out results (test split / eval set / benchmark) never feed training: say why the panel is empty.
+    if (proposal?.held_out_only) {
+        return (
+            <section className="card" data-testid="active-learning-panel-held-out">
+                <h4>No examples to add from this eval</h4>
+                <p className="form-hint">{proposal.message || 'Only held-out eval results exist for this run.'}</p>
+            </section>
+        );
+    }
+
     // Defensive: handle empty / malformed responses (e.g. tests that
     // mock unrelated endpoints + leave this one returning `{}`).
     // Treat anything without a candidates array as "nothing to show".

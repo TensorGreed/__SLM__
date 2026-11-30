@@ -76,9 +76,18 @@ class SimulatedRunPlanTests(unittest.TestCase):
 
 class AutoEvalCadenceTests(unittest.TestCase):
     def test_scales_down_to_about_ten_checks(self):
+        self.assertEqual(auto_eval_cadence(total_steps=400, eval_steps=100, save_steps=100),
+                         {"eval_steps": 40, "save_steps": 40, "total_steps": 400})
+
+    def test_cadence_is_floored_and_short_runs_keep_the_stored_values(self):
+        # 216 steps / 10 = 22, floored to AUTO_EVAL_MIN_STEPS (25).
         self.assertEqual(auto_eval_cadence(total_steps=216, eval_steps=100, save_steps=100),
-                         {"eval_steps": 22, "save_steps": 22, "total_steps": 216})
-        self.assertEqual(auto_eval_cadence(total_steps=20, eval_steps=100, save_steps=100)["eval_steps"], 2)
+                         {"eval_steps": 25, "save_steps": 25, "total_steps": 216})
+        # A run of at most 2 x the floor keeps the stored cadence; just above it, never below the floor.
+        self.assertEqual(auto_eval_cadence(total_steps=60, eval_steps=100, save_steps=100)["eval_steps"], 25)
+        self.assertIsNone(auto_eval_cadence(total_steps=50, eval_steps=100, save_steps=100))
+        self.assertIsNone(auto_eval_cadence(total_steps=20, eval_steps=100, save_steps=100))
+        self.assertEqual(auto_eval_cadence(total_steps=51, eval_steps=100, save_steps=100)["eval_steps"], 25)
 
     def test_never_raises_the_cadence(self):
         self.assertIsNone(auto_eval_cadence(total_steps=5000, eval_steps=100, save_steps=100))
@@ -120,6 +129,14 @@ class CreateMarksEvalCadenceTests(unittest.TestCase):
         self.assertIs(self._create(pid, {"eval_steps": 100, "save_steps": 100, "eval_steps_auto": True})
                       .get("eval_steps_auto"), True)
         self.assertNotIn("eval_steps_auto", self._create(pid, {"eval_steps_auto": False}))
+
+    def test_step_capped_and_quick_cpu_runs_are_never_auto(self):
+        pid = self._project()
+        for body in ({"max_steps": 60}, {"run_preset": "quick_cpu", "max_steps": 60},
+                     {"max_steps": 60, "eval_steps_auto": True}):
+            config = self._create(pid, body)
+            self.assertNotIn("eval_steps_auto", config, body)
+            self.assertEqual(config["eval_steps"], 100, body)
 
 
 class SimulateStartUsesThePlanTests(unittest.TestCase):

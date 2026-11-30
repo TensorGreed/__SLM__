@@ -1349,6 +1349,11 @@ check. `tests/test_gold_management.py` runs every endpoint over five shapes.
   often a shared template. Match kinds `question_exact` / `question_near_duplicate`; counts `question_leaked` (scan,
   per split / per pair, signal context); the gold headline says "(N by the same question with a different answer)".
   `DataHealthReportPanel.matchKindText` labels them "same question".
+  Review round: a templated question is not a leak. `_match_question` skips a match when the matched question is asked
+  by >= `QUESTION_TEMPLATE_MIN_ROWS` (3) rows of the indexed side, or when the row carries context
+  (`_row_question_context`: `context` / `contexts` / `passage(s)` / `document(s)` / `row_context`, a string `input`, or
+  any `input.*` but `question`) that differs from the matched row's — the same question over another passage. A row
+  with no context (FAQ style) or the same context is still flagged.
 - Support FAQ demo: four answer-key rows (g009, g020, g021, g031) asked a ticket's question word for word (the
   whole-row scan missed them: the answers differ). Dropped: the answer key is 196 rows; split unchanged 108 / 21 / 21.
   Val / test rows remain new phrasings of topics train covers (by design: a FAQ model answers known intents in new

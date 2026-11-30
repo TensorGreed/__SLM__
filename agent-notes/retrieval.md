@@ -293,3 +293,5 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 - **Relative lift off a tiny base (2026-11-30)**: the UI-triggered comparison stores `relative_lift_pct` None when the
   without-RAG F1 is below 0.1 (`auto_rag_ab.displayed_relative_lift_pct`); the panel and bell show the absolute change
   instead (`liftEvidence.liftDisplay`, which also handles stored results). "+1198.9%" off 0.056 was the trigger.
+  `run_project_comparison`'s closing log line prints "n/a (base under 0.1; absolute ...)" then (it raised TypeError
+  formatting None, failing the Job / passage-reader check / documents-flow base comparison; review round).

@@ -135,5 +135,45 @@ class WatcherLiveProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(message.startswith("step 100/216 · loss=3.0000"), message)
 
 
+class RunnerLiveStepRestartTests(unittest.TestCase):
+    """Review round: an in-process retry restarts at step 0; the runner's live step follows it."""
+
+    def test_forward_steps_and_small_jitter(self):
+        from app.services.training_command_runner import track_live_metric
+
+        live, progress = {}, {"step": None, "total": 60}
+        track_live_metric(live, progress, {"step": 10, "train_loss": 2.0})
+        track_live_metric(live, progress, {"step": 20, "train_loss": 1.5})
+        track_live_metric(live, progress, {"step": 18, "train_loss": 9.9})  # not a restart
+        self.assertEqual(live["step"], 20)
+        self.assertEqual(live["train_loss"], 1.5)
+        self.assertEqual(progress["step"], 20)
+
+    def test_a_sharp_drop_restarts_the_tracking(self):
+        from app.services.training_command_runner import track_live_metric
+
+        live, progress = {}, {"step": None, "total": 60}
+        track_live_metric(live, progress, {"step": 40, "train_loss": 1.0, "epoch": 2.0})
+        track_live_metric(live, progress, {"step": 2, "train_loss": 3.0})
+        self.assertEqual(live, {"step": 2, "train_loss": 3.0})
+        self.assertEqual(progress["step"], 2)
+        self.assertEqual(progress["total"], 60)
+
+    def test_attempt_events_reset(self):
+        from app.services.training_command_runner import (
+            ATTEMPT_RESTART_EVENTS,
+            reset_live_progress,
+            track_live_metric,
+        )
+
+        self.assertTrue({"attempt_start", "oom_retry"} <= ATTEMPT_RESTART_EVENTS)
+        live, progress = {}, {"step": None, "total": 60}
+        track_live_metric(live, progress, {"step": 4, "train_loss": 1.0})
+        reset_live_progress(live, progress)
+        track_live_metric(live, progress, {"step": 1, "train_loss": 2.0})
+        self.assertEqual(live["step"], 1)
+        self.assertEqual(progress["step"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

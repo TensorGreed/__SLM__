@@ -178,6 +178,26 @@ describe('ActiveLearningPanel', () => {
         expect(button).toHaveTextContent('Add 1 to training');
     });
 
+    it('explains why nothing is proposed when only held-out eval results exist', async () => {
+        apiMock.get.mockResolvedValueOnce({
+            data: {
+                eval_result_id: null,
+                experiment_id: 7,
+                candidates: [],
+                total_failures: 0,
+                total_predictions: 0,
+                max_rows: 50,
+                promoted_count: 0,
+                held_out_only: true,
+                message: 'This run\'s eval results are all on held-out rows (the test split, an eval set or a benchmark).',
+            },
+        });
+        render(<ActiveLearningPanel projectId={1} experimentId={7} />);
+        const note = await screen.findByTestId('active-learning-panel-held-out');
+        expect(note).toHaveTextContent('held-out rows');
+        expect(screen.queryByTestId('active-learning-panel')).not.toBeInTheDocument();
+    });
+
     it('shows error inline when proposal fetch fails', async () => {
         apiMock.get.mockRejectedValueOnce({
             response: { data: { detail: 'eval_result_not_found:7' } },

@@ -746,7 +746,7 @@ export default function TrainingModelEssentialsSection({
                   />
                   {autoEvalCadence && (
                     <p className="form-hint" data-testid="eval-cadence-auto-hint">
-                      Auto: about 10 checks over the run (never less often than this) unless you change it.
+                      Auto: about 10 checks over the run (never less often than this, never more often than every 25 steps) unless you change it.
                     </p>
                   )}
                 </div>

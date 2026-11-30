@@ -560,6 +560,47 @@ class QuestionSideLeakageTests(unittest.TestCase):
         scan = _scan_prepared_split_pairs({"train": train, "val": [], "test": test})
         self.assertEqual(scan["question_leaked"], 0)
 
+    def test_templated_questions_over_different_passages_are_not_leaks(self):
+        """Review round: the same question over a different passage is a different example."""
+        from app.services.data_health_service import _scan_leakage_rows, _scan_prepared_split_pairs
+
+        q = "What is the total amount due?"
+        train = [
+            {"question": q, "context": f"Statement {i}: amount due {i * 10} units.", "answer": f"{i * 10} units"}
+            for i in range(1, 6)
+        ]
+        test = [
+            {"question": q, "context": "Statement 99: amount due 990 units.", "answer": "990 units"},
+            {"question": q, "context": "Statement 98: amount due 980 units.", "answer": "980 units"},
+        ]
+        self.assertEqual(_scan_prepared_split_pairs({"train": train, "val": [], "test": test})["question_leaked"], 0)
+        self.assertEqual(_scan_leakage_rows(train, {"gold_test": test})["question_leaked"], 0)
+
+    def test_question_over_a_different_input_passage_is_not_a_leak_even_once(self):
+        from app.services.data_health_service import _scan_prepared_split_pairs
+
+        train = [{"input": {"question": "Who signed it?", "document": "Letter A, signed by the clerk."}, "answer": "The clerk"}]
+        test = [{"input": {"question": "Who signed it?", "document": "Letter B, signed by the mayor."}, "answer": "The mayor"}]
+        self.assertEqual(_scan_prepared_split_pairs({"train": train, "val": [], "test": test})["question_leaked"], 0)
+
+    def test_question_asked_by_many_train_rows_is_a_template(self):
+        from app.services.data_health_service import _scan_prepared_split_pairs
+
+        train = [{"question": "Summarize this ticket.", "answer": f"Summary number {i} of a ticket."} for i in range(3)]
+        test = [{"question": "Summarize this ticket.", "answer": "An unrelated summary with other words."}]
+        self.assertEqual(_scan_prepared_split_pairs({"train": train, "val": [], "test": test})["question_leaked"], 0)
+
+    def test_repeated_faq_question_without_context_is_still_flagged(self):
+        from app.services.data_health_service import _scan_prepared_split_pairs
+
+        test = [{"question": "Where can I download my invoice?", "answer": "Go to Billing > History; each row has a PDF."}]
+        scan = _scan_prepared_split_pairs({"train": self.TRAIN, "val": [], "test": test})
+        self.assertEqual(scan["question_leaked"], 1)
+        # Same question with the SAME context is still a leak.
+        train = [{"question": "Who signed it?", "context": "Letter A, signed by the clerk.", "answer": "The clerk"}]
+        same = [{"question": "Who signed it?", "context": "Letter A, signed by the clerk.", "answer": "It was the clerk."}]
+        self.assertEqual(_scan_prepared_split_pairs({"train": train, "val": [], "test": same})["question_leaked"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
