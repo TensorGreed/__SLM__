@@ -1110,6 +1110,17 @@ async def _run_playbook(
         dev_rows = await _load_gold_rows(db, project_id, dev_only=True)
         if dev_rows:
             gold_rows = dev_rows
+    if mode == SynthMode.POSITIVES_PARAPHRASE and not (uses_documents or uses_code_seeds or uses_grid):
+        # Paraphrase anchors come from the practice (dev) answer key only: the final (test) answer key
+        # is held out, so its questions are never handed to the generator to reword. No fallback.
+        dev_rows = await _load_gold_rows(db, project_id, dev_only=True)
+        if not dev_rows and gold_rows:
+            raise ValueError(
+                "Paraphrase examples come from the practice answer key (validation rows) only, and it has "
+                "no rows. Your final answer key is held out for testing and is never reworded into training "
+                "data. Add practice answer-key rows (or split some off) and run the playbook again."
+            )
+        gold_rows = dev_rows
     if not gold_rows and not uses_code_seeds and not uses_grid and not uses_documents:
         raise ValueError(
             "Project has no answer-key rows. Import an answer key or instantiate "

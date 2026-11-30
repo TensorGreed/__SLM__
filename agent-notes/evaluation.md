@@ -2165,7 +2165,9 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   names the set); CLUSTER_TARGETED anchors come from the GOLD_DEV answer key when it has rows. The Coach's
   top-failure-cluster nudge clusters the run's validation result when the latest eval is held out
   (`coach_service._read_validation_eval_for`) and names the set in the title; `context.clustered_dataset_name`.
-  Residual: other paraphrase playbooks still sample anchors from GOLD_DEV + GOLD_TEST (unchanged).
+  POSITIVES_PARAPHRASE anchors come from GOLD_DEV only (slice 4C): no practice rows while test rows exist is a
+  ValueError (400) naming the practice answer key, never a fallback. Residual: hard-negatives / class-balance /
+  refusals / format modes still sample anchors from GOLD_DEV + GOLD_TEST (not in the owner-approved scope).
 - **Active learning never promotes held-out rows (review round)**: `propose_active_learning_batch` /
   `promote_active_learning_batch` use the run's newest result that is not held out (`_is_held_out_result`:
   `is_held_out_eval_name` on `dataset_name` or `details.dataset.name`). Only held-out results → propose returns

@@ -4360,27 +4360,42 @@ async def alignment_retrain_from_feedback(
     recipe_config["train_file"] = final_train_path
     recipe_config["base_model"] = project.base_model_name or "HuggingFaceTB/SmolLM2-135M-Instruct"
 
-    # 5. Create and Start Experiment
-    experiment_data = ExperimentCreate(
+    # 5. Create and Start Experiment. ``create_experiment`` takes the name / base model / config / mode
+    # positionally (it was called with an ``experiment_data=`` keyword it does not have: TypeError, 500).
+    training_mode = TrainingMode(resolved["recipe"]["training_mode"])
+    recipe_config["training_mode"] = training_mode.value
+    experiment_data = ExperimentCreate(  # validates the recipe config
         name=_retrain_from_feedback_run_name(),
         description=f"Auto-retrain run using {composed.get('playground_rows', 0)} playground feedback pairs.",
-        training_mode=TrainingMode(resolved["recipe"]["training_mode"]),
         config=recipe_config,
     )
 
-    experiment = await create_experiment(
-        db,
-        project_id=project_id,
-        experiment_data=experiment_data,
-    )
+    try:
+        experiment = await create_experiment(
+            db,
+            project_id,
+            experiment_data.name,
+            str(recipe_config["base_model"]),
+            recipe_config,
+            experiment_data.description,
+            training_mode,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
-    # Add metadata for audit trail
-    experiment.metadata_ = {
-        "source": "retrain_from_feedback",
-        "playground_rows": composed.get("playground_rows", 0),
-        "quality_threshold": req.quality_threshold,
-        "recipe_id": req.recipe_id,
-        "composition_report": composed,
+    # Audit trail. Experiment has no metadata column (the old ``experiment.metadata_ = ...`` set a plain
+    # attribute that was never saved), so it lives in the config under ``_audit``: underscore keys are
+    # kept by every config rewrite (``_runtime`` / ``_warm_start`` are replaced, ``_audit`` is not).
+    experiment.config = {
+        **(experiment.config or {}),
+        "_audit": {
+            "source": "retrain_from_feedback",
+            "playground_rows": composed.get("playground_rows", 0),
+            "rows_after_filter": filtered.get("keep_count", 0),
+            "quality_threshold": req.quality_threshold,
+            "recipe_id": req.recipe_id,
+            "composition_report": composed,
+        },
     }
     await db.commit()
 

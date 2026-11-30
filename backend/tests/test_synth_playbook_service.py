@@ -408,6 +408,69 @@ class RunPlaybookIntegrationTests(unittest.TestCase):
             self.assertIn("synth_source", line)
             self.assertIn("synth_confidence", line)
 
+    def _rewrite_gold(self, pid: int, dev_rows: list[dict], test_rows: list[dict]) -> None:
+        """Point the project's practice (dev) / final (test) answer keys at these rows."""
+        import asyncio
+
+        from sqlalchemy import select
+
+        from app.database import async_session_factory
+        from app.models.dataset import Dataset, DatasetType
+
+        async def go() -> None:
+            async with async_session_factory() as db:
+                for dtype, rows in ((DatasetType.GOLD_DEV, dev_rows), (DatasetType.GOLD_TEST, test_rows)):
+                    found = (await db.execute(
+                        select(Dataset).where(Dataset.project_id == pid, Dataset.dataset_type == dtype)
+                    )).scalars().first()
+                    path = Path(settings.DATA_DIR) / "projects" / str(pid) / "gold" / f"{dtype.value}-anchor-test.jsonl"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+                    if found is None:
+                        db.add(Dataset(project_id=pid, name=dtype.value, dataset_type=dtype,
+                                       file_path=str(path), record_count=len(rows)))
+                    else:
+                        found.file_path = str(path)
+                        found.record_count = len(rows)
+                await db.commit()
+
+        asyncio.run(go())
+
+    def test_paraphrase_anchors_come_from_the_practice_answer_key_only(self):
+        """App fixes slice 4C: the final (test) answer key is never handed to the generator to reword."""
+        project = self._instantiate_template("ticket-router", "Synth anchors dev only")
+        pid = project["id"]
+        self._rewrite_gold(
+            pid,
+            dev_rows=[{"text": "PRACTICE ROW please refund me", "label": "billing"}],
+            test_rows=[{"text": "SECRET TEST ROW where is my parcel", "label": "shipping"}],
+        )
+        canned = _CannedBackend('{"text": "Could I please get a refund?", "label": "billing"}\n')
+
+        from unittest.mock import patch
+        from app.services import synth_playbook_service
+
+        with patch.object(synth_playbook_service, "pick_backend", return_value=canned):
+            resp = self.client.post(
+                f"/api/projects/{pid}/synthetic/run-playbook",
+                json={"mode": "positives_paraphrase", "target_count": 3},
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("PRACTICE ROW", canned.last_prompt or "")
+        self.assertNotIn("SECRET TEST ROW", canned.last_prompt or "")
+
+        # No practice rows: a clear error, never a fallback to the test rows.
+        self._rewrite_gold(pid, dev_rows=[], test_rows=[{"text": "SECRET TEST ROW again", "label": "shipping"}])
+        canned.last_prompt = None
+        with patch.object(synth_playbook_service, "pick_backend", return_value=canned):
+            resp = self.client.post(
+                f"/api/projects/{pid}/synthetic/run-playbook",
+                json={"mode": "positives_paraphrase", "target_count": 3},
+            )
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertIn("practice answer key", resp.text)
+        self.assertIsNone(canned.last_prompt, "nothing reached the generator")
+
     def test_run_playbook_400s_on_unknown_mode(self):
         project = self._instantiate_template("log-triage", "Synth E2E Bad Mode")
         resp = self.client.post(

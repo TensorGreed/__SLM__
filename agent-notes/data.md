@@ -884,6 +884,11 @@ sync with the source licence (PATCH writes it; the old `Imported from ...` place
   `context_dataset_not_allowed`, checked in `api/synthetic._checked_playbook_params`; the service raises
   too). `label_id` is a free trimmed label when the project has no taxonomy; with one it resolves
   (`unknown_label`); cluster_targeted validates it up front when given.
+- Paraphrase anchors (slice 4C): `_run_playbook` hands POSITIVES_PARAPHRASE playbooks (not the document / code-seed /
+  grid ones) the practice answer key (GOLD_DEV) only — the final (test) key is held out and never reworded. No
+  GOLD_DEV rows while GOLD_TEST has some: ValueError "Paraphrase examples come from the practice answer key ..." (400).
+  Validation (known labels / answers) reads the same dev rows. Test: `test_synth_playbook_service.py`
+  `test_paraphrase_anchors_come_from_the_practice_answer_key_only`.
 - Seed rotation: `_code_findings_common.resolve_seeds(ctx, kind)` picks a window of seeds that moves with
   `ctx["chunk_index"]` (set per chunk by `_run_chunked`) and `ctx["seed_nonce"]` (= next synthetic row id,
   stable within a run) and stores it in `ctx["code_seeds"]`, so `build_prompt` and `validate` agree per chunk.
