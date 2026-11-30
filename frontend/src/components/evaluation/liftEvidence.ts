@@ -55,6 +55,8 @@ export interface LiftEvidence {
     mean_diff: number | null;
     ci_low: number | null;
     ci_high: number | null;
+    /** The t-interval reached past what the score allows and was clipped (absent on older servers). */
+    ci_clipped?: boolean;
     verdict: 'better' | 'worse' | 'within_noise' | 'too_few_rows';
     /** Exact two-sided McNemar p on the rows that changed; set only when every paired
      *  score is 0 / 1 (absent on older servers). Better / worse then also need p < 0.05. */
@@ -195,7 +197,7 @@ export function evidenceNote(
     options: { trained: boolean; unit: string },
 ): { label: string; text: string } {
     const range = ev.mean_diff !== null && ev.ci_low !== null && ev.ci_high !== null
-        ? `average change ${signedScore(ev.mean_diff)} ${options.unit} per row, 95% range ${signedScore(ev.ci_low)} to ${signedScore(ev.ci_high)}`
+        ? `average change ${signedScore(ev.mean_diff)} ${options.unit} per row, 95% range ${clippedRange(ev.ci_low, ev.ci_high)}`
         : null;
     if (ev.verdict === 'too_few_rows') {
         return {
@@ -256,7 +258,14 @@ export function shortEvidenceText(ev: Pick<LiftEvidence, 'verdict' | 'better' | 
 export function intervalText(ev: Pick<LiftEvidence, 'verdict' | 'ci_low' | 'ci_high'>): string {
     if (ev.verdict === 'too_few_rows') return '';
     if (typeof ev.ci_low !== 'number' || typeof ev.ci_high !== 'number') return '';
-    return `95% range ${signedScore(ev.ci_low)} to ${signedScore(ev.ci_high)}`;
+    return `95% range ${clippedRange(ev.ci_low, ev.ci_high)}`;
+}
+
+/** "+0.060 to +0.160". Lift evidence is on 0–1 per-row scores, so a change can't leave −1…+1;
+ *  the server clips the interval (``ci_clipped``) and this also clips evidence stored before it did. */
+export function clippedRange(low: number, high: number): string {
+    const clip = (v: number) => Math.min(1, Math.max(-1, v));
+    return `${signedScore(clip(low))} to ${signedScore(clip(high))}`;
 }
 
 /** Stored evidence (a Job result, a sweep arm, a passages record) written before the exact McNemar
@@ -320,4 +329,28 @@ export function evaluatedOnText(on: GateEvaluatedOn): string {
         ? `the median of ${on.n_seeds} seeds, as on the lift card`
         : `the first evaluated of ${on.n_seeds} seeds`;
     return `Measured on seed run #${on.experiment_id}${seed}, ${which}.`;
+}
+
+/** Below this base score a relative lift is a percentage of almost nothing ("+1198.9%" off 0.056);
+ *  mirrors ``MIN_BASE_FOR_RELATIVE_LIFT`` in backend ``scripts/auto_rag_ab.py``. */
+export const MIN_BASE_FOR_RELATIVE_LIFT = 0.1;
+
+/** A before → after lift for display: the relative % when the base score is big enough to divide
+ *  by, otherwise the absolute change in the metric's own units ("+0.671 F1"). ``kind`` says which. */
+export function liftDisplay(
+    base: number | null | undefined,
+    after: number | null | undefined,
+    relativePct: number | null | undefined,
+    unit: string,
+    digits = 1,
+): { text: string; kind: 'relative' | 'absolute' | 'none' } {
+    const hasBoth = typeof base === 'number' && typeof after === 'number';
+    if (hasBoth && (base as number) < MIN_BASE_FOR_RELATIVE_LIFT) {
+        return { text: `${signedScore((after as number) - (base as number))} ${unit}`, kind: 'absolute' };
+    }
+    if (typeof relativePct === 'number') {
+        return { text: `${relativePct >= 0 ? '+' : ''}${relativePct.toFixed(digits)}%`, kind: 'relative' };
+    }
+    if (hasBoth) return { text: `${signedScore((after as number) - (base as number))} ${unit}`, kind: 'absolute' };
+    return { text: '—', kind: 'none' };
 }

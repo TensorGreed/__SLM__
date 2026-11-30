@@ -144,6 +144,30 @@ def size_for_decision(
         "reaches_target": expected_test_rows >= target,
     }
 
+
+def sizing_for_passage_count(
+    passages: int,
+    pairs_per_passage: int = DEFAULT_PAIRS_PER_PASSAGE,
+    *,
+    gap: float = DECISION_GAP,
+    diff_sd: float = DIFF_SD,
+) -> dict[str, Any]:
+    """``size_for_decision`` for a fixed passage count: the test share a run
+    over exactly ``passages`` passages needs to reach ``target_test_rows``
+    (raised up to ``MAX_TEST_RATIO`` when the count falls short)."""
+    sizing = size_for_decision(passages, pairs_per_passage, gap=gap, diff_sd=diff_sd)
+    count = max(1, int(passages))
+    expected_test_rows = int(count * pairs_per_passage * sizing["test_ratio"])
+    sizing.update(
+        {
+            "passages": count,
+            "expected_test_rows": expected_test_rows,
+            "reaches_target": expected_test_rows >= sizing["target_test_rows"],
+        }
+    )
+    return sizing
+
+
 ProgressFn = Callable[[float, str], Awaitable[None]]
 
 _SYSTEM_PROMPT = (
@@ -1030,6 +1054,11 @@ async def run_documents_qa_flow(
     if max_passages is None:
         sizing = size_for_decision(len(passages), pairs_per_passage, gap=decision_gap)
         max_passages = sizing["passages"]
+    else:
+        # An explicit passage count (the card sends the previewed plan's) still
+        # gets the decision-sized test share: the plan promised e.g. 30% test
+        # when the documents run short, and the split must keep that promise.
+        sizing = sizing_for_passage_count(min(len(passages), max_passages), pairs_per_passage, gap=decision_gap)
     test_ratio = sizing["test_ratio"] if sizing else TEST_RATIO
     existing_pairs = await _count_flow_rows(project_id) if reuse_existing else 0
     if existing_pairs:

@@ -272,9 +272,11 @@ class DataHealthTests(unittest.TestCase):
         self.assertEqual(boilerplate, frozenset())
         report = _scan_leakage_rows(train, {"test": test}, boilerplate)
         self.assertEqual(report["total_leaked"], 1)
-        # What the old rule did: the passage was stripped as "context" and the leak was missed.
+        # What the old rule did: the passage was stripped as "context" and the whole-row match missed
+        # the leak. The question-side check (app fixes slice 1) still catches it: same question.
         stripped = _scan_leakage_rows(train, {"test": test}, frozenset({passage}))
-        self.assertEqual(stripped["total_leaked"], 0)
+        self.assertEqual(stripped["total_leaked"], 1)
+        self.assertEqual(stripped["question_leaked"], 1)
 
 
 class EffectiveProfileTests(unittest.TestCase):

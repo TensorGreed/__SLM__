@@ -52,6 +52,17 @@ QA_SFT_TEMPLATES: tuple[str, ...] = ("policy-qa-style",)
 
 # Gate threshold mirrors Epic 6c: ≥5% lift, non-overlapping 1σ bands.
 GATE_MIN_LIFT_PCT: float = 5.0
+# Below this base score a relative lift is not shown (``relative_lift_pct`` is
+# None; read ``absolute_lift``): +0.67 F1 off a 0.056 base reads "+1198.9%".
+MIN_BASE_FOR_RELATIVE_LIFT: float = 0.1
+
+
+def displayed_relative_lift_pct(off_mean: float | None, on_mean: float | None) -> float | None:
+    """The relative lift the UI shows, or None when the base score is under
+    ``MIN_BASE_FOR_RELATIVE_LIFT`` (a percentage of almost nothing)."""
+    if off_mean is None or on_mean is None or off_mean < MIN_BASE_FOR_RELATIVE_LIFT:
+        return None
+    return (on_mean - off_mean) / off_mean * 100.0
 
 # Upper bound on the generation budget per val row (the held-out eval's
 # default). The budget actually used is sized to the project's answers —
@@ -1452,7 +1463,7 @@ def run_project_comparison(
 
     off_mean = statistics.mean(off_f1s) if off_f1s else 0.0
     on_mean = statistics.mean(on_f1s) if on_f1s else 0.0
-    lift = (on_mean - off_mean) / off_mean * 100.0 if off_mean else None
+    lift = displayed_relative_lift_pct(off_mean, on_mean)
 
     # Combine per-row records into one list (off + on side-by-side
     # by row index) — the UI panel renders an expandable card per

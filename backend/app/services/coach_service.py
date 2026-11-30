@@ -2175,6 +2175,24 @@ async def _read_latest_eval_result(
     return result.scalars().first()
 
 
+async def _read_validation_eval_for(db: AsyncSession, latest: Any) -> Any | None:
+    """The newest validation-split result of ``latest``'s run (``validation`` / ``val`` / ``gold_dev``),
+    or None. The Coach clusters these failures in preference to held-out ones."""
+    from app.models.experiment import EvalResult
+
+    experiment_id = getattr(latest, "experiment_id", None)
+    if db is None or experiment_id is None:
+        return None
+    result = await db.execute(
+        select(EvalResult)
+        .where(EvalResult.experiment_id == experiment_id)
+        .where(EvalResult.dataset_name.in_(("validation", "val", "gold_dev")))
+        .order_by(EvalResult.created_at.desc(), EvalResult.id.desc())
+        .limit(1)
+    )
+    return result.scalars().first()
+
+
 def _reroute_recommendation_nudge(
     project_id: int,
     reroute_analysis: dict[str, Any] | None,
@@ -3234,9 +3252,24 @@ async def _eval_stage_suggestions(
         "critical" if pass_rate < EVAL_PASS_RATE_CRITICAL else "warning"
     )
 
+    # Cluster the run's validation failures when the latest eval is on held-out rows (test split /
+    # eval set) and a validation result exists: augmenting then never starts from test rows. Without
+    # one the test result is clustered, and the augment sees its failure pattern, not its rows.
+    from app.services.eval_set_service import eval_dataset_label, is_held_out_eval_name
+
+    cluster_source = latest
+    latest_name = getattr(latest, "dataset_name", None)
+    if is_held_out_eval_name(latest_name):
+        validation = await _read_validation_eval_for(db, latest)
+        if validation is not None:
+            cluster_source = validation
+    source_name = getattr(cluster_source, "dataset_name", None)
+    source_label = eval_dataset_label(source_name) if source_name else ""
+    source_held_out = is_held_out_eval_name(source_name)
+
     try:
         cluster_payload = await cluster_eval_result_failures(
-            db, eval_result_id=latest.id
+            db, eval_result_id=cluster_source.id
         )
     except ValueError:
         # Eval row was deleted between the read + the cluster call —
@@ -3286,31 +3319,37 @@ async def _eval_stage_suggestions(
     reason_code = str(top.get("reason_code") or "unknown")
     share = float(top.get("share_of_total") or 0.0)
 
+    held_out_note = (
+        f" The {source_label} stay out of the generator: it gets this failure pattern, not the rows."
+        if source_held_out else ""
+    )
     suggestions.append({
         "id": "eval:top-failure-cluster",
         "title": (
-            f"Top failure cluster: {failure_count} {reason_code} failures "
+            f"Top failure cluster{f' on {source_label}' if source_label else ''}: "
+            f"{failure_count} {reason_code} failures "
             f"({share * 100:.0f}% of the total)"
         ),
         "body": (
             f"{top.get('classifier_reason') or ''} "
             "Augmenting this cluster generates synthetic positives that "
             "mirror its failure pattern — pending review before they "
-            f"enter training. {_score_today_text(latest, pass_rate)}"
+            f"enter training.{held_out_note} {_score_today_text(latest, pass_rate)}"
         ).strip(),
         "severity": severity,
         "action": {
             "kind": "augment_from_cluster",
             "label": f"Augment {CLUSTER_AUGMENT_DEFAULT} rows for this cluster",
             "params": {
-                "eval_result_id": latest.id,
+                "eval_result_id": cluster_source.id,
                 "cluster_id": cluster_id,
                 "target_count": CLUSTER_AUGMENT_DEFAULT,
             },
         },
         "context": {
             "pass_rate": round(float(pass_rate), 4),
-            "eval_result_id": latest.id,
+            "eval_result_id": cluster_source.id,
+            "clustered_dataset_name": source_name,
             "cluster_id": cluster_id,
             "reason_code": reason_code,
             "failure_count": failure_count,

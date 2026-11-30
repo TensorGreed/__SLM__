@@ -289,3 +289,7 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 - **Reroute-to-RAG** — `rag_project_service.clone_project_for_rag()`
   creates a sibling project with `runtime_config.rag_first=True`. The
   playground uses base model + retrieval (no LoRA).
+
+- **Relative lift off a tiny base (2026-11-30)**: the UI-triggered comparison stores `relative_lift_pct` None when the
+  without-RAG F1 is below 0.1 (`auto_rag_ab.displayed_relative_lift_pct`); the panel and bell show the absolute change
+  instead (`liftEvidence.liftDisplay`, which also handles stored results). "+1198.9%" off 0.056 was the trigger.

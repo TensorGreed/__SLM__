@@ -481,6 +481,25 @@ async def promote_active_learning_batch(
     }
 
 
+def redact_held_out_exemplars(cluster: dict[str, Any], dataset_name: Any) -> dict[str, Any]:
+    """A cluster from an eval on held-out rows (the test split, an eval set, a benchmark) loses its
+    exemplar rows before it reaches the generator: their prompts, references and outputs would seed
+    training data that mirrors the test questions. The reason code, pattern and counts stay, and
+    ``exemplars_redacted`` names the set they came from. Other splits pass through unchanged."""
+    from app.services.eval_set_service import eval_dataset_label, is_held_out_eval_name
+
+    if not is_held_out_eval_name(dataset_name):
+        return cluster
+    redacted = {k: v for k, v in cluster.items() if k not in {"exemplars", "exemplar_rows", "row_indexes"}}
+    redacted["exemplars"] = []
+    redacted["exemplars_redacted"] = {
+        "dataset_name": str(dataset_name),
+        "count": len(cluster.get("exemplars") or []),
+        "reason": f"exemplars come from the {eval_dataset_label(dataset_name)}, which never seed training data",
+    }
+    return redacted
+
+
 async def augment_from_cluster(
     db: AsyncSession,
     *,
@@ -527,6 +546,8 @@ async def augment_from_cluster(
     )
     if selected is None:
         raise ValueError(f"Cluster {cluster_id!r} not found on eval result {eval_result_id}")
+
+    selected = redact_held_out_exemplars(selected, cluster_payload.get("dataset_name"))
 
     return await run_playbook(
         db,

@@ -220,7 +220,8 @@ async def run_eval_on_heldout(
 
         from app.services import eval_set_service
 
-        title = f"Eval on test examples · experiment #{req.experiment_id}"
+        # Name the split the eval actually reads ("validation examples" for a validation eval).
+        title = f"Eval on {eval_set_service.eval_dataset_label(req.dataset_name)} · experiment #{req.experiment_id}"
         if eval_set_service.is_eval_set_name(req.dataset_name):
             # Fail fast (before a Job starts) on an unknown set / version / variant; the title names it.
             try:

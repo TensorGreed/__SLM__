@@ -13,7 +13,7 @@ vi.mock('react-router-dom', async () => {
     return { ...actual, useNavigate: () => navigateMock };
 });
 
-import DataHealthReportPanel, { boilerplateIgnoredText } from './DataHealthReportPanel';
+import DataHealthReportPanel, { boilerplateIgnoredText, matchKindText } from './DataHealthReportPanel';
 
 function renderPanel() {
     return render(
@@ -615,5 +615,14 @@ describe('DataHealthReportPanel', () => {
             expect(node.className).toMatch(/--error/);
             expect(node.textContent).toMatch(/Project not found/);
         });
+    });
+});
+
+describe('matchKindText (app fixes slice 1)', () => {
+    it('labels question-side leakage matches', () => {
+        expect(matchKindText('exact', 1)).toBe('exact');
+        expect(matchKindText('fuzzy', 0.93)).toBe('~0.93');
+        expect(matchKindText('question_exact', 1)).toBe('same question');
+        expect(matchKindText('question_near_duplicate', 0.91)).toBe('same question ~0.91');
     });
 });

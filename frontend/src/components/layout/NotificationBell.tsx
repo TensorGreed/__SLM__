@@ -19,7 +19,7 @@ import { cancelJob, dismissJob, type Job } from '../../api/jobs';
 import { percent, pipelinePath, topFirstWrongStage } from '../../api/pipelines';
 import { useJobsStore } from '../../stores/jobsStore';
 import { dataStepPath, resultsPath, settingsPath, stagePath, trainSectionPath } from '../../utils/workspaceRoutes';
-import { mcnemarText, metricDisplayName, preGuardNote, shortEvidenceText } from '../evaluation/liftEvidence';
+import { liftDisplay, mcnemarText, metricDisplayName, preGuardNote, shortEvidenceText } from '../evaluation/liftEvidence';
 import { formatMetricDelta, formatMetricValue } from '../evaluation/metricVocabulary';
 import { toast } from '../../stores/toastStore';
 import TrainingKillSwitch from './TrainingKillSwitch';
@@ -549,8 +549,9 @@ function jobOutcomeSummaryBase(job: Job): string | null {
         } else if (onF1 !== null) {
             parts.push(`on F1 ${onF1.toFixed(2)}`);
         }
-        if (lift !== null) {
-            const sign = lift >= 0 ? '+' : '';
+        if (lift !== null || (offF1 !== null && onF1 !== null && offF1 < 0.1)) {
+            // Off a near-zero base the relative % is noise ("+1198.9%"): show the absolute change.
+            const shown = liftDisplay(offF1, onF1, lift, 'F1', 2);
             // Row-level evidence, when the job recorded it: a lift on a few
             // rows is qualified right next to the number.
             const ev = (r.evidence || null) as { verdict?: string; better?: number; worse?: number; mcnemar_p?: number | null } | null;
@@ -558,7 +559,7 @@ function jobOutcomeSummaryBase(job: Job): string | null {
                 && (ev.verdict === 'within_noise' || ev.verdict === 'too_few_rows' || ev.verdict === 'better' || ev.verdict === 'worse')
                 ? ` (${shortEvidenceText({ verdict: ev.verdict, better: ev.better, worse: ev.worse, mcnemar_p: ev.mcnemar_p })}${preGuardNote(ev)})`
                 : '';
-            parts.push(`${sign}${lift.toFixed(2)}% lift${note}`);
+            parts.push(`${shown.text} lift${note}`);
         }
         if (nVal !== null) {
             const split = r.split === 'test' ? 'test' : 'val';

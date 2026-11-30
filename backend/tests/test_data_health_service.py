@@ -520,5 +520,46 @@ class DataHealthTests(unittest.TestCase):
         self.assertEqual(sig["context"]["leaked"], 1)
 
 
+class QuestionSideLeakageTests(unittest.TestCase):
+    """App fixes slice 1 (O): a held-out row that asks a training question with a reworded answer
+    is flagged; whole-row matching alone missed it."""
+
+    TRAIN = [
+        {"question": "How do I reset my password?", "answer": "Open Settings, Security, click Reset password; a link arrives by email."},
+        {"question": "Where can I download my invoice?", "answer": "Billing, History, then click any row for the PDF."},
+    ]
+
+    def test_gold_scan_flags_a_question_only_overlap(self):
+        from app.services.data_health_service import _scan_leakage_rows
+
+        gold = {"gold_dev": [], "gold_test": [
+            {"question": "How do I reset my password?", "answer": "Security settings hold a reset button that emails a one-time link."},
+            {"question": "What payment methods are accepted for annual plans?", "answer": "Cards and invoices."},
+        ]}
+        scan = _scan_leakage_rows(self.TRAIN, gold)
+        self.assertEqual(scan["total_leaked"], 1)
+        self.assertEqual(scan["question_leaked"], 1)
+        self.assertEqual(scan["test_leaked"], 1)
+        self.assertEqual(scan["examples"][0]["match_kind"], "question_exact")
+        self.assertEqual(scan["examples"][0]["matched_excerpt"], "How do I reset my password?")
+
+    def test_split_scan_flags_a_question_only_overlap(self):
+        from app.services.data_health_service import _scan_prepared_split_pairs
+
+        test = [{"question": "how do I reset my password", "answer": "A different wording of the answer entirely here."}]
+        scan = _scan_prepared_split_pairs({"train": self.TRAIN, "val": [], "test": test})
+        self.assertEqual(scan["total_leaked"], 1)
+        self.assertEqual(scan["question_leaked"], 1)
+        self.assertEqual(scan["per_pair"]["test_in_train"]["question_leaked"], 1)
+
+    def test_rows_without_a_question_field_are_not_question_matched(self):
+        from app.services.data_health_service import _scan_prepared_split_pairs
+
+        train = [{"prompt": "Summarise the following text.", "response": "A short summary of one thing."}]
+        test = [{"prompt": "Summarise the following text.", "response": "Something else, entirely unrelated words."}]
+        scan = _scan_prepared_split_pairs({"train": train, "val": [], "test": test})
+        self.assertEqual(scan["question_leaked"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

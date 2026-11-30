@@ -238,3 +238,25 @@ class McNemarSpeedTests(unittest.TestCase):
         # About 30 ms on a dev box for both calls; the quadratic version took minutes. Loose
         # bound so a slow CI runner does not flake.
         self.assertLess(elapsed, 2.0)
+
+
+class IntervalClippingTests(unittest.TestCase):
+    def test_interval_on_a_zero_one_score_never_leaves_minus_one_to_one(self):
+        # Six rows, five go 0 -> 1 and one 0 -> 0.5: the plain t-interval tops out above +1.
+        before = [0.0] * 6
+        after = [1.0, 1.0, 1.0, 1.0, 1.0, 0.5]
+        ev = paired_difference_evidence(before, after, binary_guard=False)
+        self.assertLessEqual(ev["ci_high"], 1.0)
+        self.assertGreaterEqual(ev["ci_low"], -1.0)
+        self.assertTrue(ev["ci_clipped"])
+        self.assertEqual(ev["verdict"], "better")
+
+    def test_unbounded_scores_keep_the_plain_interval(self):
+        ev = paired_difference_evidence([0.0] * 6, [5.0, 4.0, 6.0, 5.0, 4.5, 5.5])
+        self.assertFalse(ev["ci_clipped"])
+        self.assertGreater(ev["ci_high"], 5.0)
+
+    def test_seed_interval_stays_inside_what_the_base_score_allows(self):
+        ev = seed_spread_evidence(0.9, [0.98, 0.99])
+        self.assertLessEqual(ev["ci_high"], 0.1 + 1e-12)
+        self.assertGreaterEqual(ev["ci_low"], -0.9)

@@ -18,7 +18,7 @@ import api from '../../api/client';
 import NoRecipeEmptyState from '../shared/NoRecipeEmptyState';
 import { useJobsStore } from '../../stores/jobsStore';
 import { toast } from '../../stores/toastStore';
-import { evidenceNote, rowCountsText, vsCurrentText, type LiftEvidence, type VsCurrentEvidence } from './liftEvidence';
+import { evidenceNote, liftDisplay, rowCountsText, vsCurrentText, type LiftEvidence, type VsCurrentEvidence } from './liftEvidence';
 import { retrievalKey, retrievalLabel, retrievalPinBody, type RetrievalSetting } from './retrievalLabel';
 import { retrievalRowText, retrievalSplitText, type RetrievalSplit, type RetrievalVerdict } from './retrievalSplit';
 import './AutoRagComparisonPanel.css';
@@ -691,7 +691,9 @@ function ModelComparisonCard({
         );
     }
     const lift = summary.relative_lift_pct;
-    const liftStr = lift !== null && lift !== undefined ? `${lift >= 0 ? '+' : ''}${lift.toFixed(1)}%` : '—';
+    // A tiny base score shows the absolute change: a % of almost nothing misleads.
+    const liftShown = liftDisplay(summary.off_mean_f1, summary.on_mean_f1, lift, 'F1');
+    const liftStr = liftShown.text;
     const evidence = comparison.evidence ?? null;
     // Green / red only when the change is beyond row-to-row noise. Without
     // evidence (older payloads) fall back to the sign of the lift.
@@ -755,7 +757,9 @@ function ModelComparisonCard({
                     <div className={'auto-rag-comparison__totals-value' + tone} data-testid={`${testIdPrefix}-lift`}>
                         {liftStr}
                     </div>
-                    <div className="auto-rag-comparison__totals-sub">relative to without RAG</div>
+                    <div className="auto-rag-comparison__totals-sub">
+                        {liftShown.kind === 'absolute' ? 'absolute change (base too low for a %)' : 'relative to without RAG'}
+                    </div>
                 </div>
             </div>
             {evidence && note && (

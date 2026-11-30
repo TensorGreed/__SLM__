@@ -94,6 +94,10 @@ def _is_binary(values: Sequence[float]) -> bool:
     return all(v == 0.0 or v == 1.0 for v in values)
 
 
+def _within_unit_interval(values: Sequence[float]) -> bool:
+    return bool(values) and all(0.0 <= v <= 1.0 for v in values)
+
+
 def _t_critical(df: int) -> float:
     if df <= 0:
         return float("inf")
@@ -111,6 +115,7 @@ def paired_difference_evidence(
     *,
     min_n: int = MIN_ROWS_FOR_VERDICT,
     binary_guard: bool = True,
+    diff_range: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Evidence for ``after`` vs ``before`` scored on the SAME rows.
 
@@ -123,6 +128,12 @@ def paired_difference_evidence(
     * ``"within_noise"`` — otherwise;
     * ``"too_few_rows"`` — fewer than ``min_n`` paired rows (``ci_low`` /
       ``ci_high`` are None).
+
+    The t-interval is clipped to the range the mean change can actually take
+    (``ci_clipped`` True when it was): ``diff_range`` when given, else
+    [-1, +1] when every paired score lies in [0, 1] — a "+1.051" upper bound on
+    a 0–1 score is not a possible change. The verdict reads the unclipped
+    interval (clipping never moves an endpoint across zero).
     """
     pairs = [
         (float(b), float(a))
@@ -154,8 +165,16 @@ def paired_difference_evidence(
     variance = sum((d - mean) ** 2 for d in diffs) / (n - 1)
     half_width = _t_critical(n - 1) * math.sqrt(variance / n)
     low, high = mean - half_width, mean + half_width
-    evidence["ci_low"] = low
-    evidence["ci_high"] = high
+    bounds = diff_range
+    if bounds is None and _within_unit_interval([v for pair in pairs for v in pair]):
+        bounds = (-1.0, 1.0)
+    clipped_low, clipped_high = low, high
+    if bounds is not None:
+        clipped_low = min(max(low, bounds[0]), bounds[1])
+        clipped_high = max(min(high, bounds[1]), bounds[0])
+    evidence["ci_low"] = clipped_low
+    evidence["ci_high"] = clipped_high
+    evidence["ci_clipped"] = (clipped_low, clipped_high) != (low, high)
     p = evidence["mcnemar_p"]
     significant = p is None or p < MCNEMAR_ALPHA
     if low > 0 and significant:
@@ -243,8 +262,15 @@ def seed_spread_evidence(
     """
     values = [float(v) for v in trained_values if isinstance(v, (int, float)) and math.isfinite(v)]
     # Seed scores are aggregate rates, not per-row outcomes: interval-only rule.
+    # On a 0-1 score the mean seed-to-base change can only fall in [-base, 1 - base].
+    diff_range = (
+        (-float(baseline_value), 1.0 - float(baseline_value))
+        if _within_unit_interval([float(baseline_value), *values])
+        else None
+    )
     evidence = paired_difference_evidence(
-        [float(baseline_value)] * len(values), values, min_n=MIN_SEEDS_FOR_VERDICT, binary_guard=False
+        [float(baseline_value)] * len(values), values, min_n=MIN_SEEDS_FOR_VERDICT, binary_guard=False,
+        diff_range=diff_range,
     )
     if evidence["verdict"] == "too_few_rows":
         evidence["verdict"] = "too_few_seeds"

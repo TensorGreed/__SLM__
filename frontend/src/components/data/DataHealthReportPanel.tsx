@@ -476,9 +476,7 @@ export default function DataHealthReportPanel({ projectId, onSignalAction }: Dat
                                                                                         {String(ex.split ?? '?')}
                                                                                     </td>
                                                                                     <td>
-                                                                                        {ex.match_kind === 'exact'
-                                                                                            ? 'exact'
-                                                                                            : `~${typeof ex.jaccard === 'number' ? ex.jaccard.toFixed(2) : '?'}`}
+                                                                                        {matchKindText(ex.match_kind, ex.jaccard)}
                                                                                     </td>
                                                                                     <td className="data-health__examples-text">
                                                                                         {String(ex.excerpt ?? '')}
@@ -565,4 +563,14 @@ export default function DataHealthReportPanel({ projectId, onSignalAction }: Dat
             )}
         </section>
     );
+}
+
+/** "exact" / "~0.93", and "same question" / "same question ~0.93" for a question-side match (the row
+ *  asks a training question with a reworded answer). */
+export function matchKindText(kind: string | undefined, jaccard: unknown): string {
+    const score = `~${typeof jaccard === 'number' ? jaccard.toFixed(2) : '?'}`;
+    if (kind === 'exact') return 'exact';
+    if (kind === 'question_exact') return 'same question';
+    if (kind === 'question_near_duplicate') return `same question ${score}`;
+    return score;
 }

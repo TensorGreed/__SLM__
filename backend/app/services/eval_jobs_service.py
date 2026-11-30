@@ -316,7 +316,7 @@ async def start_heldout_eval_job(
             describe=(
                 f"Eval on {run_kwargs.get('dataset_name')} (max {run_kwargs.get('max_samples')} rows)"
                 if str(run_kwargs.get("dataset_name") or "").startswith("eval_set:")
-                else f"Eval on test examples (max {run_kwargs.get('max_samples')} rows)"
+                else f"Eval on {_split_label(run_kwargs.get('dataset_name'))} (max {run_kwargs.get('max_samples')} rows)"
             ),
             work=_work,
         )
@@ -472,3 +472,9 @@ def _stopped_unanswered(result: Any) -> dict[str, Any] | None:
     metrics = getattr(result, "metrics", None)
     marker = metrics.get("stopped_unanswered") if isinstance(metrics, dict) else None
     return marker if isinstance(marker, dict) else None
+
+
+def _split_label(dataset_name: Any) -> str:
+    from app.services.eval_set_service import eval_dataset_label
+
+    return eval_dataset_label(dataset_name)

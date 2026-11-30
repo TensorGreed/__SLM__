@@ -321,7 +321,6 @@ function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refre
     // The answer for one request (run, set, refresh); a newer request shows "loading" until it lands.
     const token = `${projectId}|${experimentId}|${liftKey}|${baseKey ?? ''}|${String(refreshToken)}`;
     const [loaded, setLoaded] = useState<{ token: string; summary: SftLiftSummary | null; error: boolean } | null>(null);
-    const setLabel = liftKey ? evalDatasetLabel(liftKey) : 'the built-in test examples';
     const testKey = baseKey ? `${bestFormat ? 'best' : 'cross'}-${liftKey}-vs-${baseKey}` : liftKey || 'builtin';
     const cross = !!baseKey;
     const baseFormat = baseKey ? (parseSetLabel(baseKey)?.variant || 'the rows as written') : '';
@@ -340,6 +339,13 @@ function LiftLine({ projectId, experimentId, liftKey, baseKey, bestFormat, refre
 
     const current = loaded?.token === token ? loaded : null;
     const summary = current?.summary ?? null;
+    // The built-in line reads the test split; when the run has only a validation (or other) result the server
+    // pairs on that and says so (``eval_split_is_test`` false), and the line names it rather than "test examples".
+    const setLabel = liftKey
+        ? evalDatasetLabel(liftKey)
+        : summary?.eval_split_is_test === false
+            ? `the ${summary.eval_split_label || summary.eval_split || 'other'} (not the test split)`
+            : 'the built-in test examples';
 
     // The base side's stored result (filed under the baseline run): its rows / max new tokens.
     const baseRunId = summary?.status === 'ok' ? summary.baseline?.experiment_id ?? null : null;

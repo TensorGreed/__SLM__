@@ -673,6 +673,14 @@ describe('VerdictCard', () => {
         expect(screen.queryByTestId('verdict-lift-builtin-side-by-side')).toBeNull();
     });
 
+    it('a built-in line paired on validation names that split, not "the built-in test examples"', async () => {
+        apiMock.get.mockResolvedValue({ data: { status: 'no_baseline', message: 'No base result.', eval_split: 'validation', eval_split_label: 'validation examples', eval_split_is_test: false, metric_lifts: [], gate_status: [] } });
+        renderCard([QA]);
+        const line = await screen.findByTestId('verdict-lift-builtin');
+        expect(line).toHaveTextContent('Base vs fine-tuned on the validation examples (not the test split): No base result.');
+        expect(line).not.toHaveTextContent('built-in test examples');
+    });
+
     it('a baseline run asks for no lift', () => {
         renderCard([QA], null, { isBaseline: true });
         expect(screen.getByTestId('verdict-card-run')).toHaveTextContent('this run is the base model');

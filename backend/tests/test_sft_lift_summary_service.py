@@ -260,6 +260,50 @@ class SftLiftSummaryServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(by_id["f1"]["baseline_value"], 0.3, places=2)
         self.assertAlmostEqual(by_id["f1"]["trained_value"], 0.7, places=2)
 
+    async def _add_eval(self, experiment_id: int, dataset_name: str, metrics: dict[str, float]) -> int:
+        async with self.session_factory() as db:
+            er = EvalResult(
+                experiment_id=experiment_id, dataset_name=dataset_name, eval_type="exact_match",
+                metrics=metrics, details={},
+            )
+            db.add(er)
+            await db.commit()
+            return er.id
+
+    async def test_a_newer_validation_eval_does_not_become_the_verdict(self):
+        """App fixes slice 1 (Q): the built-in line reads the test split first."""
+        project_id = await self._new_project()
+        base_id = await self._add_experiment(
+            project_id, name="Baseline", is_baseline=True, metrics={"exact_match": 0.2},
+        )
+        tuned_id = await self._add_experiment(
+            project_id, name="trained-1", is_baseline=False, metrics={"exact_match": 0.5},
+        )
+        await self._add_eval(base_id, "validation", {"exact_match": 0.05})
+        val_id = await self._add_eval(tuned_id, "validation", {"exact_match": 0.95})
+        async with self.session_factory() as db:
+            payload = await compute_sft_lift_summary(db, project_id)
+        self.assertEqual(payload["status"], "ok")
+        self.assertNotEqual(payload["trained"]["eval_result_id"], val_id)
+        self.assertEqual(payload["trained"]["dataset_name"], "test")
+        self.assertEqual(payload["baseline"]["dataset_name"], "test")
+        self.assertTrue(payload["eval_split_is_test"])
+        lift = next(m for m in payload["metric_lifts"] if m["metric_id"] == "exact_match")
+        self.assertAlmostEqual(lift["trained_value"], 0.5)
+        self.assertAlmostEqual(lift["baseline_value"], 0.2)
+
+    async def test_a_validation_only_run_is_labelled_not_test(self):
+        project_id = await self._new_project()
+        base_id = await self._add_experiment(project_id, name="Baseline", is_baseline=True, metrics=None)
+        tuned_id = await self._add_experiment(project_id, name="trained-1", is_baseline=False, metrics=None)
+        await self._add_eval(base_id, "validation", {"exact_match": 0.1})
+        await self._add_eval(tuned_id, "validation", {"exact_match": 0.4})
+        async with self.session_factory() as db:
+            payload = await compute_sft_lift_summary(db, project_id)
+        self.assertEqual(payload["status"], "ok")
+        self.assertFalse(payload["eval_split_is_test"])
+        self.assertEqual(payload["eval_split_label"], "validation examples")
+
     async def test_skips_failed_and_cancelled_trained_experiments(self):
         project_id = await self._new_project()
         await self._add_experiment(

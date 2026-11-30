@@ -755,7 +755,7 @@ describe('NotificationBell', () => {
         await userEvent.click(screen.getByTestId('notification-bell-button'));
         const summary = screen.getByTestId('notification-bell-row-40-summary');
         expect(summary).toHaveTextContent('off F1 0.04 → on F1 0.06');
-        expect(summary).toHaveTextContent('+53.66% lift');
+        expect(summary).toHaveTextContent('+0.022 F1 lift');
         expect(summary).toHaveTextContent('28 val rows');
         expect(summary).toHaveTextContent(/^run #15 · off F1/);
     });
@@ -803,6 +803,24 @@ describe('NotificationBell', () => {
         expect(screen.getByTestId('notification-bell-row-62-summary')).toHaveTextContent(
             '+29.08% lift (beyond row noise · 14 rows better, 7 worse)',
         );
+    });
+
+    it('auto_rag_comparison summary shows the absolute change off a near-zero base, not a huge %', async () => {
+        const jobs = [
+            jobFixture({
+                id: 63, kind: 'auto_rag_comparison', status: 'succeeded', title: 'Auto-RAG comparison · project #18',
+                result: { project_id: 18, model: 'base', off_mean_f1: 0.056, on_mean_f1: 0.727, relative_lift_pct: 1198.9, n_val_rows: 21 },
+            }),
+        ];
+        apiMock.get.mockResolvedValue({ data: { count: jobs.length, jobs } });
+        render(<NotificationBell />);
+        await waitFor(() => {
+            expect(screen.getByTestId('notification-bell-button')).toBeInTheDocument();
+        });
+        await userEvent.click(screen.getByTestId('notification-bell-button'));
+        const summary = screen.getByTestId('notification-bell-row-63-summary');
+        expect(summary).toHaveTextContent('+0.671 F1 lift');
+        expect(summary).not.toHaveTextContent('1198');
     });
 
     it('lift-check summary for a seed group says whether the seeds agree', async () => {

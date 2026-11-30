@@ -209,6 +209,20 @@ async def _latest_trained_experiment_eval(
     return None
 
 
+async def _prefer_test_split(db: AsyncSession, trained: _ExperimentEval) -> _ExperimentEval:
+    """The run's newest own result on the test split when it has one: a validation eval run after it
+    is not the verdict. Unchanged when the newest result already is on test or no test result exists."""
+    from app.services.eval_set_service import is_test_split_name
+
+    if is_test_split_name(trained.eval_result.dataset_name):
+        return trained
+    for name in ("test", "gold_test"):
+        er = await _latest_eval_result(db, trained.experiment.id, dataset_name=name, own_weights_only=True)
+        if er is not None:
+            return _ExperimentEval(experiment=trained.experiment, eval_result=er, metrics=_normalize_metrics(er.metrics))
+    return trained
+
+
 async def _latest_eval_result(
     db: AsyncSession, experiment_id: int, *, bar_only: bool = False, dataset_name: str | None = None,
     own_weights_only: bool = False,
@@ -695,12 +709,28 @@ async def compute_sft_lift_summary(
     from app.services import eval_set_service
 
     trained = await _latest_trained_experiment_eval(db, project_id, experiment_id, dataset_name)
+    if trained is not None and not dataset_name:
+        trained = await _prefer_test_split(db, trained)
     cross_requested = bool(dataset_name and base_dataset_name and base_dataset_name != dataset_name)
-    baseline = await _latest_baseline_experiment_eval(
-        db, project_id, trained.experiment.base_model if trained else None,
-        base_dataset_name if cross_requested else dataset_name,
-    )
+    baseline = None
+    if trained is not None and not dataset_name and trained.eval_result.dataset_name:
+        # Pair like for like: the base model's result on the split the fine-tuned side used.
+        baseline = await _latest_baseline_experiment_eval(
+            db, project_id, trained.experiment.base_model, str(trained.eval_result.dataset_name),
+        )
+    if baseline is None:
+        baseline = await _latest_baseline_experiment_eval(
+            db, project_id, trained.experiment.base_model if trained else None,
+            base_dataset_name if cross_requested else dataset_name,
+        )
     set_field = {"dataset_name": dataset_name} if dataset_name else {}
+    if trained is not None and not dataset_name:
+        # Which built-in split the line reads; ``eval_split_is_test`` False makes the UI say so
+        # ("validation examples, not the test split") instead of "the built-in test examples".
+        split_name = str(trained.eval_result.dataset_name or "test")
+        set_field["eval_split"] = split_name
+        set_field["eval_split_label"] = eval_set_service.eval_dataset_label(split_name)
+        set_field["eval_split_is_test"] = eval_set_service.is_test_split_name(split_name)
     if cross_requested:
         set_field["base_dataset_name"] = base_dataset_name
 

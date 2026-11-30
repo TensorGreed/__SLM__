@@ -1104,6 +1104,12 @@ async def _run_playbook(
     uses_grid = bool(getattr(playbook, "uses_scenario_grid", False))
     uses_documents = bool(getattr(playbook, "uses_document_passages", False))
     gold_rows = [] if uses_documents else await _load_gold_rows(db, project_id, dev_only=uses_code_seeds or uses_grid)
+    if mode == SynthMode.CLUSTER_TARGETED and not (uses_documents or uses_code_seeds or uses_grid):
+        # Cluster-targeted anchors come from the dev answer key when it has rows: the held-out test
+        # split's questions are never handed to the generator as examples to mirror.
+        dev_rows = await _load_gold_rows(db, project_id, dev_only=True)
+        if dev_rows:
+            gold_rows = dev_rows
     if not gold_rows and not uses_code_seeds and not uses_grid and not uses_documents:
         raise ValueError(
             "Project has no answer-key rows. Import an answer key or instantiate "

@@ -1435,6 +1435,45 @@ def _match_row_against_index(
     return None, 0.0, -1
 
 
+def _row_question(row: Any) -> str:
+    """The question a Q&A-shaped row asks (``question``, or ``input.question`` on answer-key workbench
+    rows); "" otherwise. Only an explicit question field counts: instruction prompts are often a shared
+    template ("Summarise the following") and would read as overlaps."""
+    if not isinstance(row, dict):
+        return ""
+    value = row.get("question")
+    if not (isinstance(value, str) and value.strip()):
+        inp = row.get("input")
+        value = inp.get("question") if isinstance(inp, dict) else None
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def _build_question_index(
+    rows: list[dict[str, Any]], boilerplate: frozenset[str] = frozenset()
+) -> dict[str, Any] | None:
+    """Leakage index over the rows' questions alone (``_row_question``); None when no row has one.
+    The question-side check catches an answer-key / test row that asks a training question with a
+    reworded answer — the whole-row match misses it because the answers differ."""
+    questions = [{"question": q} for q in (_row_question(r) for r in rows) if q]
+    if not questions:
+        return None
+    return _build_leakage_index(questions, boilerplate)
+
+
+def _match_question(
+    row: dict[str, Any], question_index: dict[str, Any] | None
+) -> tuple[str | None, float, int, str]:
+    """``(match_kind, jaccard, idx, question)`` for the row's question against ``question_index``:
+    ``question_exact`` / ``question_near_duplicate``, or ``(None, 0.0, -1, question)``."""
+    question = _row_question(row)
+    if question_index is None or not question:
+        return None, 0.0, -1, question
+    kind, jacc, idx = _match_row_against_index(question, question_index)
+    if kind is None:
+        return None, 0.0, -1, question
+    return ("question_exact" if kind == "exact" else "question_near_duplicate"), jacc, idx, question
+
+
 def _severity_for_frac(total_leaked: int, frac: float) -> "Severity":
     if total_leaked == 0:
         return "ok"
@@ -1457,14 +1496,17 @@ def _scan_leakage_rows(
     from app.services.trainability_forecast_service import _row_to_text
 
     index = _build_leakage_index(train_rows, boilerplate)
+    question_index = _build_question_index(train_rows, boilerplate)
     examples: list[dict[str, Any]] = []
     per_split: dict[str, dict[str, int]] = {}
     total_scanned = 0
     total_leaked = 0
+    question_leaked = 0
 
     for split, rows in gold_by_split.items():
         scanned = 0
         leaked = 0
+        split_question_leaked = 0
         for row in rows:
             if total_scanned >= LEAKAGE_GOLD_SCAN_CAP:
                 break
@@ -1474,6 +1516,16 @@ def _scan_leakage_rows(
             scanned += 1
             total_scanned += 1
             kind, jacc, midx = _match_row_against_index(text, index)
+            match_texts = index["texts"]
+            excerpt_text = strip_boilerplate(text, boilerplate)
+            if not kind:
+                # Question side: the same question with a reworded answer is still the same example.
+                kind, jacc, midx, question = _match_question(row, question_index)
+                if kind:
+                    match_texts = question_index["texts"]  # type: ignore[index]
+                    excerpt_text = question
+                    split_question_leaked += 1
+                    question_leaked += 1
             if kind:
                 leaked += 1
                 total_leaked += 1
@@ -1483,17 +1535,18 @@ def _scan_leakage_rows(
                         "split": split,
                         "match_kind": kind,
                         "jaccard": jacc,
-                        "excerpt": _excerpt(strip_boilerplate(text, boilerplate)),
+                        "excerpt": _excerpt(excerpt_text),
                         "matched_excerpt": (
-                            _excerpt(index["texts"][midx]) if midx >= 0 else ""
+                            _excerpt(match_texts[midx]) if midx >= 0 else ""
                         ),
                     })
-        per_split[split] = {"scanned": scanned, "leaked": leaked}
+        per_split[split] = {"scanned": scanned, "leaked": leaked, "question_leaked": split_question_leaked}
 
     frac = (total_leaked / total_scanned) if total_scanned else 0.0
     return {
         "total_scanned": total_scanned,
         "total_leaked": total_leaked,
+        "question_leaked": question_leaked,
         "frac": round(frac, 4),
         "test_leaked": per_split.get("gold_test", {}).get("leaked", 0),
         "per_split": per_split,
@@ -1524,10 +1577,12 @@ def _scan_prepared_split_pairs(
     from app.services.trainability_forecast_service import _row_to_text
 
     indices: dict[str, dict[str, Any]] = {}
+    question_indices: dict[str, dict[str, Any] | None] = {}
     per_pair: dict[str, dict[str, Any]] = {}
     examples: list[dict[str, Any]] = []
     total_scanned = 0
     total_leaked = 0
+    question_leaked = 0
     worst_frac = 0.0
     # ``boilerplate`` (``leakage_boilerplate``): lines the matcher ignores; empty = as before.
 
@@ -1540,9 +1595,14 @@ def _scan_prepared_split_pairs(
             indices[source_name] = _build_leakage_index(
                 source_rows[:LEAKAGE_TRAIN_SCAN_CAP], boilerplate
             )
+            question_indices[source_name] = _build_question_index(
+                source_rows[:LEAKAGE_TRAIN_SCAN_CAP], boilerplate
+            )
         index = indices[source_name]
+        question_index = question_indices[source_name]
         scanned = 0
         leaked = 0
+        pair_question_leaked = 0
         for row in needle_rows[:LEAKAGE_GOLD_SCAN_CAP]:
             text = _row_to_text(row)
             if not text.strip():
@@ -1550,6 +1610,15 @@ def _scan_prepared_split_pairs(
             scanned += 1
             total_scanned += 1
             kind, jacc, midx = _match_row_against_index(text, index)
+            match_texts = index["texts"]
+            excerpt_text = strip_boilerplate(text, boilerplate)
+            if not kind:
+                kind, jacc, midx, question = _match_question(row, question_index)
+                if kind:
+                    match_texts = question_index["texts"]  # type: ignore[index]
+                    excerpt_text = question
+                    pair_question_leaked += 1
+                    question_leaked += 1
             if kind:
                 leaked += 1
                 total_leaked += 1
@@ -1559,9 +1628,9 @@ def _scan_prepared_split_pairs(
                         "split": needle_name,
                         "match_kind": kind,
                         "jaccard": jacc,
-                        "excerpt": _excerpt(strip_boilerplate(text, boilerplate)),
+                        "excerpt": _excerpt(excerpt_text),
                         "matched_excerpt": (
-                            _excerpt(index["texts"][midx]) if midx >= 0 else ""
+                            _excerpt(match_texts[midx]) if midx >= 0 else ""
                         ),
                     })
         pair_frac = (leaked / scanned) if scanned else 0.0
@@ -1569,12 +1638,14 @@ def _scan_prepared_split_pairs(
         per_pair[f"{needle_name}_in_{source_name}"] = {
             "scanned": scanned,
             "leaked": leaked,
+            "question_leaked": pair_question_leaked,
             "frac": round(pair_frac, 4),
         }
 
     return {
         "total_scanned": total_scanned,
         "total_leaked": total_leaked,
+        "question_leaked": question_leaked,
         "worst_frac": round(worst_frac, 4),
         "per_pair": per_pair,
         "examples": examples,
@@ -1687,6 +1758,7 @@ async def _leakage_group(db: AsyncSession, project_id: int) -> dict[str, Any]:
             "examples": scan["examples"],
             "train_rows_scanned": scan["train_rows_scanned"],
             "train_truncated": scan["train_truncated"],
+            "question_leaked": scan.get("question_leaked", 0),
             "fuzzy_threshold": LEAKAGE_FUZZY_THRESHOLD,
             **({"boilerplate_ignored": scan["boilerplate_ignored"]} if scan.get("boilerplate_ignored") else {}),
         }
@@ -1706,12 +1778,16 @@ async def _leakage_group(db: AsyncSession, project_id: int) -> dict[str, Any]:
                 if test_leaked
                 else ""
             )
+            question_note = (
+                f" ({scan['question_leaked']} by the same question with a different answer)"
+                if scan.get("question_leaked") else ""
+            )
             signals.append(_make_signal(
                 id="leakage.gold_train_overlap",
                 severity=scan["severity"],
                 headline=(
                     f"{leaked} of {scanned} answer-key rows ({scan['frac'] * 100:.0f}%) "
-                    f"also appear in training data{test_note}."
+                    f"also appear in training data{question_note}{test_note}."
                 ),
                 suggested_action={
                     "kind": "navigate",
@@ -1734,6 +1810,7 @@ async def _leakage_group(db: AsyncSession, project_id: int) -> dict[str, Any]:
             "leaked": leaked,
             "worst_fraction": split_scan["worst_frac"],
             "per_pair": split_scan["per_pair"],
+            "question_leaked": split_scan.get("question_leaked", 0),
             "examples": split_scan["examples"],
             "fuzzy_threshold": LEAKAGE_FUZZY_THRESHOLD,
             **({"boilerplate_ignored": split_scan["boilerplate_ignored"]} if split_scan.get("boilerplate_ignored") else {}),

@@ -2135,3 +2135,30 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 - A run with `run_preset: "quick_cpu"`: VerdictCard (`quickRun` prop, from `quickRunInfo(run.config)`) adds the
   quick-run note to the built-in line and always shows `evidence.sizing.line`; no change to the verdict wording.
   Detail in `agent-notes/training.md` (phase 7l).
+
+## App fixes slice 1: honest numbers (2026-11-30)
+
+- **Paired interval is clipped** to what the change can be: `paired_difference_evidence(diff_range=)`, default
+  [-1, +1] when every paired score is in [0, 1]; `seed_spread_evidence` passes [-base, 1 - base]. `ci_clipped` True
+  when it was. The verdict reads the unclipped interval (clipping never crosses zero). `liftEvidence.clippedRange`
+  clips stored evidence too (`intervalText`, `evidenceNote`). Before: "95% range +0.612 to +1.051" on a 0-1 score.
+- **Relative lift off a tiny base is hidden**: `liftEvidence.liftDisplay(base, after, relPct, unit)` shows the absolute
+  change ("+0.671 F1") when the base is below `MIN_BASE_FOR_RELATIVE_LIFT` 0.1 (backend twin in
+  `scripts/auto_rag_ab.py`, `displayed_relative_lift_pct`: the UI comparison's `relative_lift_pct` is None there). Used
+  by `AutoRagComparisonPanel` (sub-label "absolute change (base too low for a %)") and the bell. The CLI gate
+  (`TemplateSummary.relative_lift_pct`, `curriculum_ab`) is unchanged.
+- **The built-in lift line reads the test split first**: with no `dataset_name`, `compute_sft_lift_summary` picks the
+  run's newest own result on `test` / `gold_test` (`_prefer_test_split`) even when a validation eval is newer, and
+  reads the base model on the same split first. Payload adds `eval_split`, `eval_split_label`, `eval_split_is_test`;
+  `VerdictCard` names the split ("the validation examples (not the test split)") instead of "the built-in test
+  examples" when no test result exists.
+- **Eval Jobs are titled by their split**: `eval_set_service.eval_dataset_label(name)` ("test examples" /
+  "validation examples" / "eval set x v1"); the run-heldout Job title and heartbeat use it (a validation eval was
+  "Eval on test examples"). `is_test_split_name`, `is_held_out_eval_name` (test, gold_test, heldout, benchmark,
+  eval sets) live beside it.
+- **Cluster augment never seeds from held-out rows**: `active_learning_service.redact_held_out_exemplars` drops a
+  held-out result's cluster exemplars before `run_playbook` (reason / pattern / counts stay; `exemplars_redacted`
+  names the set); CLUSTER_TARGETED anchors come from the GOLD_DEV answer key when it has rows. The Coach's
+  top-failure-cluster nudge clusters the run's validation result when the latest eval is held out
+  (`coach_service._read_validation_eval_for`) and names the set in the title; `context.clustered_dataset_name`.
+  Residual: other paraphrase playbooks still sample anchors from GOLD_DEV + GOLD_TEST (unchanged).

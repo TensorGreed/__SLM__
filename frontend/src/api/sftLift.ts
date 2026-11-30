@@ -82,6 +82,11 @@ export interface SftLiftSummary {
     /** Base and fine-tuned on different prompt-format variants of one eval-set version (same rows):
      * paired on the shared rows; ``label`` says both the model and the prompt differ. */
     cross_variant?: { slug: string; version: number; variant_a: string | null; variant_b: string | null; label: string } | null;
+    /** Built-in line only: the split the fine-tuned side was scored on (the test split preferred). */
+    eval_split?: string | null;
+    eval_split_label?: string | null;
+    /** False when the run has no test-split result and the line reads another split (absent on older servers). */
+    eval_split_is_test?: boolean | null;
     message?: string | null;
     baseline: SftLiftExperimentRef | null;
     trained: SftLiftExperimentRef | null;

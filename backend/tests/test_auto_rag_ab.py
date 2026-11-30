@@ -661,3 +661,14 @@ class DocumentsCorpusAndJudgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DisplayedRelativeLiftTests(unittest.TestCase):
+    def test_no_percentage_off_a_near_zero_base(self):
+        from scripts.auto_rag_ab import MIN_BASE_FOR_RELATIVE_LIFT, displayed_relative_lift_pct
+
+        self.assertIsNone(displayed_relative_lift_pct(0.056, 0.727))
+        self.assertIsNone(displayed_relative_lift_pct(0.0, 0.5))
+        self.assertIsNone(displayed_relative_lift_pct(None, 0.5))
+        self.assertAlmostEqual(displayed_relative_lift_pct(0.4, 0.5), 25.0)
+        self.assertAlmostEqual(displayed_relative_lift_pct(MIN_BASE_FOR_RELATIVE_LIFT, 0.2), 100.0)

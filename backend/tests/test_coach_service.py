@@ -1714,6 +1714,39 @@ class CoachServiceEvalStageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s["context"]["reason_code"], "hallucination")
         self.assertEqual(s["context"]["failure_count"], 12)
 
+    async def test_test_split_eval_clusters_the_runs_validation_failures(self):
+        """App fixes slice 1 (P): the Coach prefers the run's validation result and names the set."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        latest = SimpleNamespace(id=50, pass_rate=0.6, dataset_name="test", experiment_id=9)
+        validation = SimpleNamespace(id=49, pass_rate=0.55, dataset_name="validation", experiment_id=9)
+        clusters = [{
+            "cluster_id": "cluster-1", "reason_code": "hallucination", "failure_count": 4,
+            "share_of_total": 0.5, "classifier_confidence": 0.7, "classifier_reason": "x",
+            "output_pattern": "p", "exemplars": [],
+        }]
+
+        async def _validation(*_a, **_k):
+            return validation
+
+        with patch("app.services.coach_service._read_validation_eval_for", side_effect=_validation):
+            result = await self._suggestions(latest_eval=latest, clusters=clusters)
+        s = next(r for r in result if r["id"] == "eval:top-failure-cluster")
+        self.assertEqual(s["action"]["params"]["eval_result_id"], 49)
+        self.assertIn("on validation examples", s["title"])
+        self.assertEqual(s["context"]["clustered_dataset_name"], "validation")
+
+        async def _none(*_a, **_k):
+            return None
+
+        with patch("app.services.coach_service._read_validation_eval_for", side_effect=_none):
+            result = await self._suggestions(latest_eval=latest, clusters=clusters)
+        s = next(r for r in result if r["id"] == "eval:top-failure-cluster")
+        self.assertEqual(s["action"]["params"]["eval_result_id"], 50)
+        self.assertIn("on test examples", s["title"])
+        self.assertIn("stay out of the generator", s["body"])
+
     async def test_critical_when_pass_rate_below_critical_threshold(self):
         result = await self._suggestions(
             latest_eval=self._make_eval_row(

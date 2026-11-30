@@ -57,7 +57,9 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   evenly spaced over the corpus in document order, never the first N), capped
   by what's available; when capped the test share rises to ≤ `MAX_TEST_RATIO`
   0.3 (`reaches_target` False when even that is short). `max_passages=None`
-  (API default) → sized; the preview's `plan.sized_for` explains it; the
+  (API default) → sized; an explicit `max_passages` (the card sends the previewed plan's)
+  still gets the test share sized for that count (`sizing_for_passage_count`) — until
+  2026-11-30 it fell back to 10% and the plan's promised 30% never happened; the preview's `plan.sized_for` explains it; the
   flow passes `test_ratio` to `split_dataset` and records `split.sized_for`;
   a `reuse_existing` run keeps the active manifest's test ratio
   (`_active_split_ratios`) so re-trains score the same rows.

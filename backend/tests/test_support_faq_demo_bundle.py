@@ -60,3 +60,24 @@ class SupportFaqDemoBundleTests(unittest.TestCase):
 
     def test_answer_key_is_not_a_copy_of_the_tickets(self):
         self.assertEqual(_leaks(self.gold, self.rows), [])
+
+    def test_no_answer_key_or_held_out_question_repeats_a_training_question(self):
+        """App fixes slice 1 (O): the question side too — a row asking a training question with a
+        reworded answer is the same example (the whole-row match missed four of these)."""
+        from app.services.data_health_service import _scan_leakage_rows, _scan_prepared_split_pairs
+
+        gold_rows = [{"question": g["input"]["question"], "answer": g["expected"]["answer"]} for g in self.gold]
+        gold_scan = _scan_leakage_rows(self.train, {"gold_dev": gold_rows, "gold_test": []})
+        self.assertEqual(gold_scan["total_leaked"], 0, gold_scan["examples"])
+        self.assertEqual(gold_scan["question_leaked"], 0)
+        # The answer key asks none of the tickets' questions (any split).
+        ticket_questions = {r["question"].strip().lower() for r in self.rows}
+        self.assertFalse(ticket_questions & {g["input"]["question"].strip().lower() for g in self.gold})
+        split_scan = _scan_prepared_split_pairs({"train": self.train, "val": self.val, "test": self.test})
+        self.assertEqual(split_scan["total_leaked"], 0, split_scan["examples"])
+        self.assertEqual(split_scan["question_leaked"], 0)
+
+    def test_manifest_counts_match_the_files(self):
+        manifest = json.loads((BUNDLE / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn(f"{len(self.gold)}-row hand-labelled answer key", manifest["description"])
+        self.assertIn(f"{len(self.rows)} resolved support tickets", manifest["description"])

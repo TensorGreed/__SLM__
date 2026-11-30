@@ -531,6 +531,36 @@ class HeldoutEvalAsyncEndpointTests(unittest.TestCase):
         self.assertEqual(body["params"]["experiment_id"], 999_999)
         self.assertEqual(body["params"]["max_samples"], 5)
 
+    def test_validation_eval_job_is_titled_by_its_split(self):
+        """A validation eval is not "Eval on test examples"."""
+        project_id = self._instantiate_project("Heldout Async Val Title")
+        run = self.client.post(
+            f"/api/projects/{project_id}/evaluation/run-heldout?async_job=true",
+            json={
+                "experiment_id": 999_998,
+                "dataset_name": "validation",
+                "eval_type": "exact_match",
+                "max_samples": 5,
+                "max_new_tokens": 16,
+                "temperature": 0.0,
+            },
+        )
+        self.assertEqual(run.status_code, 202, run.text)
+        title = run.json()["title"]
+        self.assertIn("Eval on validation examples", title)
+        self.assertNotIn("test examples", title)
+
+    def test_split_labels(self):
+        from app.services.eval_set_service import eval_dataset_label, is_held_out_eval_name
+
+        self.assertEqual(eval_dataset_label("test"), "test examples")
+        self.assertEqual(eval_dataset_label("val"), "validation examples")
+        self.assertEqual(eval_dataset_label("gold_dev"), "validation examples")
+        self.assertEqual(eval_dataset_label("eval_set:fresh@v1"), "eval set fresh v1")
+        self.assertTrue(is_held_out_eval_name("test"))
+        self.assertTrue(is_held_out_eval_name("eval_set:fresh@v1"))
+        self.assertFalse(is_held_out_eval_name("validation"))
+
     def test_quickstart_baseline_eval_async_returns_202_with_job_stub(self):
         project_id = self._instantiate_project("Heldout Async B")
         run = self.client.post(

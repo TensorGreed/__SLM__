@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { evidenceNote, heldBackByMcNemar, intervalText, mcnemarText, preGuardNote, shortEvidenceText, vsCurrentText, type LiftEvidence } from './liftEvidence';
+import { evidenceNote, heldBackByMcNemar, intervalText, liftDisplay, mcnemarText, preGuardNote, shortEvidenceText, vsCurrentText, type LiftEvidence } from './liftEvidence';
 
 // 4 better / 0 worse on 50 correct / incorrect rows: the interval alone excludes 0, exact McNemar p = 0.125.
 const fourOh: LiftEvidence = {
@@ -83,5 +83,23 @@ describe('intervalText (phase 7i)', () => {
     it('says nothing without an interval or with too few rows', () => {
         expect(intervalText({ verdict: 'too_few_rows', ci_low: 0.1, ci_high: 0.2 })).toBe('');
         expect(intervalText({ verdict: 'better', ci_low: null, ci_high: 0.2 })).toBe('');
+    });
+});
+
+describe('interval clipping (app fixes slice 1)', () => {
+    it('never shows a change past +1 / −1 on a 0–1 score, even from stored evidence', () => {
+        expect(intervalText({ verdict: 'better', ci_low: 0.612, ci_high: 1.051 })).toBe('95% range +0.612 to +1.000');
+        expect(intervalText({ verdict: 'worse', ci_low: -1.2, ci_high: -0.3 })).toBe('95% range −1.000 to −0.300');
+    });
+});
+
+describe('liftDisplay (app fixes slice 1)', () => {
+    it('shows the absolute change, not a huge %, off a near-zero base', () => {
+        expect(liftDisplay(0.056, 0.727, 1198.9, 'F1')).toEqual({ text: '+0.671 F1', kind: 'absolute' });
+        expect(liftDisplay(0, 0.4, null, 'F1')).toEqual({ text: '+0.400 F1', kind: 'absolute' });
+    });
+    it('keeps the relative lift on a real base', () => {
+        expect(liftDisplay(0.4, 0.5, 25, 'F1')).toEqual({ text: '+25.0%', kind: 'relative' });
+        expect(liftDisplay(null, null, null, 'F1')).toEqual({ text: '—', kind: 'none' });
     });
 });

@@ -1339,3 +1339,17 @@ check. `tests/test_gold_management.py` runs every endpoint over five shapes.
   training corpus + validation with the data-health leakage matcher (`eval_set_service.leak_scan`, context blocks
   ignored as in `context_block_lines`); hits are `leaks_training_data` rejects, grouped and droppable.
 - Copying an answer key into an eval set reads it under `gold_write_lock` (rows and sha stamp agree).
+
+## Question-side leakage + Support FAQ answer key (app fixes slice 1, 2026-11-30)
+
+- The leakage scan (`data_health_service._scan_leakage_rows` gold↔training, `_scan_prepared_split_pairs`
+  train/val/test) now also matches a row's **question alone** when the whole-row match misses: the same question with a
+  reworded answer is the same example. Same matcher as `question_leakage_filter` (exact normalised, or Jaccard ≥
+  `LEAKAGE_FUZZY_THRESHOLD`). Only an explicit `question` field (or `input.question`) counts — instruction prompts are
+  often a shared template. Match kinds `question_exact` / `question_near_duplicate`; counts `question_leaked` (scan,
+  per split / per pair, signal context); the gold headline says "(N by the same question with a different answer)".
+  `DataHealthReportPanel.matchKindText` labels them "same question".
+- Support FAQ demo: four answer-key rows (g009, g020, g021, g031) asked a ticket's question word for word (the
+  whole-row scan missed them: the answers differ). Dropped: the answer key is 196 rows; split unchanged 108 / 21 / 21.
+  Val / test rows remain new phrasings of topics train covers (by design: a FAQ model answers known intents in new
+  words; none is near-identical). Pinned by `test_support_faq_demo_bundle.py`.

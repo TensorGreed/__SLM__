@@ -155,7 +155,7 @@ answers from memory, so a green gate no longer means the model generalises.
 The **Data Health Report** scans for it (`leakage.gold_train_overlap`),
 catching both exact duplicates (the common bad-split / copy-paste case) and
 near-duplicates (synthetic paraphrases of gold rows bleeding into train,
-detected via token-set Jaccard ≥ 0.9). Any overlap warns; ≥ 10% of gold rows
+detected via token-set Jaccard ≥ 0.9). For question-and-answer rows it also compares the question alone, so a row that asks a training question with a reworded answer counts too (the drill-down marks it "same question"). Any overlap warns; ≥ 10% of gold rows
 blocks. A `GOLD_TEST` leak — the held-out final grade — is called out
 separately as the worst kind (the UI calls it the *final answer key*). There is no one-click auto-fix (deciding which
 copy is canonical is a judgement call); the Coach suggestion routes you to re-split

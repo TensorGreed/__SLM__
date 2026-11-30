@@ -485,6 +485,26 @@ class DocumentsQaFlowTests(unittest.TestCase):
         self.assertGreater(summary.split["test_ratio"], 0.1)
         self.assertGreaterEqual(summary.split["test"], 5)
 
+    def test_a_run_with_the_plans_passage_count_keeps_the_plans_test_share(self):
+        """The card starts the flow with the previewed plan's max_passages; the
+        split must still use the plan's raised test share, not 10%."""
+        self._ingest("policy.docx", POLICY)
+        preview = client.get(f"/api/projects/{self.pid}/flows/documents-to-qa/preview").json()
+        plan = preview["plan"]
+        sized = plan["sized_for"]
+        self.assertGreater(sized["test_ratio"], 0.1)
+        summary = self._run(train=False, max_passages=plan["max_passages"])
+        self.assertEqual(summary.split["test_ratio"], sized["test_ratio"])
+        self.assertEqual(summary.split["sized_for"]["test_ratio"], sized["test_ratio"])
+        self.assertEqual(summary.split["sized_for"]["passages"], plan["max_passages"])
+
+    def test_sizing_for_a_fixed_passage_count(self):
+        many = flow.sizing_for_passage_count(400, 3)
+        self.assertEqual((many["passages"], many["test_ratio"]), (400, 0.1))
+        self.assertTrue(many["reaches_target"])
+        few = flow.sizing_for_passage_count(20, 3)
+        self.assertEqual((few["passages"], few["test_ratio"], few["expected_test_rows"]), (20, 0.3, 18))
+
     def test_eval_pair_gate_drops_deictic_questions_and_unsupported_answers(self):
         """An answer-key row must be quotable from its passage: the question
         can't point at "the passage" / "this subsection", and the answer's
@@ -709,7 +729,9 @@ class FlowGrowthSweepTeacherTests(DocumentsQaFlowTests.__bases__[0]):
 
     def test_keep_test_keeps_the_rows_verbatim_and_grows_them(self):
         self._ingest("policy.docx", POLICY)
-        first = self._run(train=False, max_passages=20)
+        # A loose first decision (5-row target) keeps the 10% share, so the
+        # kept test rows fall short of the stricter target grown to below.
+        first = self._run(train=False, max_passages=20, decision_gap=1.0)
         test_path = self.root / "prepared" / "test.jsonl"
         before = test_path.read_text(encoding="utf-8").splitlines()
         target = flow.target_test_rows(0.3)  # 12

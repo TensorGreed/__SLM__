@@ -115,6 +115,43 @@ def default_eval_results_clause():
     return or_(EvalResult.dataset_name.is_(None), ~EvalResult.dataset_name.startswith(PREFIX, autoescape=True))
 
 
+# Built-in eval dataset names (``evaluation_service._dataset_types_for_name`` aliases) -> what a person reads.
+_BUILTIN_SPLIT_LABELS: dict[str, str] = {
+    "test": "test examples",
+    "gold_test": "test examples",
+    "heldout": "held-out examples",
+    "validation": "validation examples",
+    "val": "validation examples",
+    "gold_dev": "validation examples",
+    "dev": "validation examples",
+    "train": "training examples",
+}
+_TEST_SPLIT_NAMES = frozenset({"test", "gold_test"})
+# Results on these may not seed training data: held-out rows (test, eval sets, external benchmarks).
+_HELD_OUT_NAMES = frozenset({"test", "gold_test", "heldout", "benchmark"})
+
+
+def is_test_split_name(name: Any) -> bool:
+    """True for a result on the built-in test split (``test`` / ``gold_test``)."""
+    return isinstance(name, str) and name.strip().lower() in _TEST_SPLIT_NAMES
+
+
+def is_held_out_eval_name(name: Any) -> bool:
+    """True when an eval result's rows are held out from training: the test split, a named eval set or
+    an external benchmark. Their prompts must never reach a synthetic-data generator."""
+    if is_eval_set_name(name):
+        return True
+    return isinstance(name, str) and name.strip().lower() in _HELD_OUT_NAMES
+
+
+def eval_dataset_label(name: Any) -> str:
+    """"test examples" / "validation examples" / "eval set fresh v1" — the set an eval ran on, as read."""
+    if is_eval_set_name(name):
+        return human_label(name)
+    key = str(name or "").strip().lower()
+    return _BUILTIN_SPLIT_LABELS.get(key, str(name or "") or "test examples")
+
+
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-_")
     return slug[:63] or "eval-set"

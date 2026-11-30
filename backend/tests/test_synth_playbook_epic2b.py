@@ -320,6 +320,60 @@ class ClusterTargetedUnitTests(unittest.TestCase):
         self.assertIn("cluster=cluster-2", validated[0]["synth_source"])
 
 
+class HeldOutClusterExemplarTests(unittest.TestCase):
+    """App fixes slice 1 (P): augmenting a cluster from a test-split eval never hands the generator
+    a test prompt; a validation cluster keeps its exemplars."""
+
+    def _augment(self, dataset_name: str) -> dict:
+        import asyncio
+        from unittest.mock import patch
+
+        from app.services import active_learning_service
+
+        cluster = {
+            "cluster_id": "cluster-1", "reason_code": "negation_missed", "output_pattern": "p",
+            "failure_count": 3, "share_of_total": 0.5, "classifier_reason": "misses negation",
+            "exemplars": [{"prompt": "SECRET TEST QUESTION about refunds", "reference": "neg", "prediction": "pos"}],
+        }
+        seen: dict = {}
+
+        async def _clusters(*_a, **_k):
+            return {"dataset_name": dataset_name, "clusters": [cluster]}
+
+        async def _run_playbook(_db, _pid, _mode, **kwargs):
+            seen.update(kwargs)
+            return {"rows": []}
+
+        with (
+            patch("app.services.failure_cluster_service.cluster_eval_result_failures", side_effect=_clusters),
+            patch("app.services.synth_playbook_service.run_playbook", side_effect=_run_playbook),
+        ):
+            asyncio.run(active_learning_service.augment_from_cluster(
+                None, project_id=1, eval_result_id=1, cluster_id="cluster-1", target_count=5,  # type: ignore[arg-type]
+            ))
+        return seen["failure_cluster"]
+
+    def test_test_split_cluster_reaches_the_generator_without_its_rows(self):
+        for name in ("test", "gold_test", "eval_set:fresh@v1"):
+            sent = self._augment(name)
+            self.assertEqual(sent["exemplars"], [], name)
+            self.assertEqual(sent["exemplars_redacted"]["count"], 1)
+            self.assertEqual(sent["reason_code"], "negation_missed")
+            ctx = {
+                "recipe_id": "classification", "project_id": 1,
+                "gold_rows": [{"text": "good", "label": "positive"}, {"text": "bad", "label": "negative"}],
+                "target_count": 5, "raw_rows": None, "failure_cluster": sent, "target_class": None,
+            }
+            prompt = get_playbook("classification", SynthMode.CLUSTER_TARGETED).build_prompt(ctx)
+            self.assertNotIn("SECRET TEST QUESTION", prompt)
+            self.assertIn("negation_missed", prompt)
+
+    def test_validation_cluster_keeps_its_exemplars(self):
+        sent = self._augment("validation")
+        self.assertEqual(len(sent["exemplars"]), 1)
+        self.assertNotIn("exemplars_redacted", sent)
+
+
 class DatasetPrepGateTests(unittest.TestCase):
     """The dataset_service JSONL loader must exclude pending synth rows."""
 
