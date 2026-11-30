@@ -1,3 +1,6 @@
-# Default profile: base deps + PyPI torch (typically CPU-only).
+# Default profile: base deps + PyPI torch. On Linux, PyPI torch is the CUDA build (it pulls the NVIDIA wheels even
+# with no GPU); for a CPU-only Linux machine install the CPU wheel first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# then `pip install -r requirements.txt` keeps it.
 -r requirements-base.txt
 torch

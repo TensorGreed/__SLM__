@@ -572,3 +572,10 @@ export function metricsAfterHistoryFetch(
   if (fetched.length > 0) return fetched;
   return prev.filter((metric) => metric.experiment_id === experimentId);
 }
+
+/** The default run-name stamp, ``YYYY-MM-DD-HHMM`` in the browser's local time (app fixes slice 3, S7-i: it was
+ *  UTC, so a run started at 9 am read as 14:00). Same minute granularity as before; names are not unique keys. */
+export function runNameStamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}

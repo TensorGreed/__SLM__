@@ -369,7 +369,7 @@ def analyze_preference_dataset_contract(
             "min_coverage_required": min_coverage,
             "errors": [
                 (
-                    f"Prepared training dataset missing at {train_file}. "
+                    f"Prepared training dataset missing ({'prepared/train.jsonl' if dataset_path is None else train_file.name}). "
                     "Run the split in Data → Split with preference pairs before DPO/ORPO training."
                 )
             ],
@@ -406,7 +406,7 @@ def analyze_preference_dataset_quality(
                 "ok": False,
                 "errors": [
                     (
-                        f"Prepared training dataset missing at {train_file}. "
+                        f"Prepared training dataset missing ({'prepared/train.jsonl' if dataset_path is None else train_file.name}). "
                         "Run the split in Data → Split with preference pairs before DPO/ORPO training."
                     )
                 ],

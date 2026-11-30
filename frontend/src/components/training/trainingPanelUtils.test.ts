@@ -3,8 +3,17 @@ import {
   finalizeRunnerLogs,
   metricsAfterHistoryFetch,
   parseMetricFromLogLine,
+  runNameStamp,
   runTotalEpochs,
 } from './trainingPanelUtils';
+
+describe('runNameStamp (app fixes slice 3, S7-i)', () => {
+    it('stamps the local wall-clock time, not UTC', () => {
+        // Constructed from local fields: the stamp must read them back whatever the test machine's zone.
+        expect(runNameStamp(new Date(2026, 10, 30, 9, 5))).toBe('2026-11-30-0905');
+        expect(runNameStamp(new Date(2026, 0, 2, 23, 59))).toBe('2026-01-02-2359');
+    });
+});
 
 describe('finalizeRunnerLogs', () => {
     it('drops stale progress-bar lines, appends a completed line, is idempotent', () => {

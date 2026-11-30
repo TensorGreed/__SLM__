@@ -24,6 +24,8 @@ cd brewslm
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
+# Linux: PyPI torch is the CUDA build (several GB, even without a GPU). CPU-only machine? First:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 cp .env.example .env    # the backend reads backend/.env; without it `admin` has no project access
 

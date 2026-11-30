@@ -53,3 +53,11 @@ export function runFailure(config: Record<string, unknown> | undefined | null): 
     const record = failure as RunFailure;
     return typeof record.message === 'string' && record.message ? record : null;
 }
+
+/** The checkpoint path the table shows: relative to the project (``display_path``), never absolute. An older
+ *  backend without ``display_path`` falls back to the last two parts of ``path`` (run folder / checkpoint). */
+export function checkpointShownPath(row: { path: string; display_path?: string }): string {
+    if (row.display_path) return row.display_path;
+    const parts = String(row.path || '').split(/[\\/]+/).filter(Boolean);
+    return parts.slice(-2).join('/');
+}

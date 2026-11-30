@@ -1,5 +1,6 @@
 """Pre-deployment readiness checks for a project — GPU, deps, paths, secrets, with pass/warn/fail verdicts."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,38 @@ from app.config import settings
 from app.database import async_session_factory
 from app.models.project import Project
 from sqlalchemy import select
+
+def _cuda_visible_devices() -> list[str] | None:
+    """``CUDA_VISIBLE_DEVICES`` as a list of device ids (indices or UUIDs); None when it is not set.
+
+    Set but empty, or ``-1``, hides every GPU (an empty list). CUDA stops at the first invalid entry, so does this.
+    """
+    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if raw is None:
+        return None
+    ids: list[str] = []
+    for item in raw.split(","):
+        token = item.strip()
+        if not token or token.startswith("-"):
+            break
+        ids.append(token)
+    return ids
+
+
+def _visible_gpu_lines(nvidia_smi_lines: list[str], visible: list[str] | None) -> list[str]:
+    """The ``index, uuid, name, memory`` lines of the GPUs this process can use (``CUDA_VISIBLE_DEVICES``),
+    each as ``name, memory``. App fixes slice 3 (S0-2): doctor used to list every GPU on the machine."""
+    out: list[str] = []
+    for line in nvidia_smi_lines:
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            continue
+        index, uuid = parts[0], parts[1]
+        if visible is not None and not any(v == index or (v.startswith("GPU-") and uuid.startswith(v)) for v in visible):
+            continue
+        out.append(", ".join(parts[2:]))
+    return out
+
 
 async def get_project_readiness(project_id: int) -> Dict[str, Any]:
     """Validate GPU, dependencies, paths, and secrets for a project."""
@@ -26,10 +59,21 @@ async def get_project_readiness(project_id: int) -> Dict[str, Any]:
     gpu_check = {"id": "gpu", "name": "GPU Availability", "status": "pass", "message": "GPU detected", "type": "blocker"}
     try:
         # Check if nvidia-smi is available
+        visible = _cuda_visible_devices()
         if shutil.which("nvidia-smi"):
-            result = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True)
+            result = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True)
             if result.returncode == 0:
-                gpu_check["message"] = f"Detected: {result.stdout.strip()}"
+                gpus = _visible_gpu_lines(result.stdout.strip().splitlines(), visible)
+                if gpus:
+                    gpu_check["message"] = f"Detected: {'; '.join(gpus)}"
+                    if visible is not None:
+                        gpu_check["message"] += f" (CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')})"
+                else:
+                    gpu_check["status"] = "warn"
+                    gpu_check["message"] = (
+                        f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')!r} hides every GPU "
+                        "nvidia-smi sees; training in this process runs on CPU."
+                    )
             else:
                 gpu_check["status"] = "warn"
                 gpu_check["message"] = "nvidia-smi failed; GPU may not be fully functional."

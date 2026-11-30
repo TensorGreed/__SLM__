@@ -501,7 +501,8 @@ export default function EvalPanel({ projectId, onNextStep, workflow, openSection
     // (``cannotBeEvaluated``: simulated, no model weights) or a multi-seed leader (its seeds hold the weights).
     // ``summaryFor``: the summary card's answer for the run it was asked about (``evaluable`` = may auto-open).
     const [resultsFor, setResultsFor] = useState<number | null>(null);
-    const [summaryFor, setSummaryFor] = useState<{ runId: number; evaluable: boolean } | null>(null);
+    // ``skipReason``: the summary says the run cannot be scored at all (the Verdict card says so instead of "Not scored yet").
+    const [summaryFor, setSummaryFor] = useState<{ runId: number; evaluable: boolean; skipReason: 'simulated_run' | 'no_model_weights' | null } | null>(null);
     const formDecidedRef = useRef<Set<number>>(new Set());
     const [formAutoOpened, setFormAutoOpened] = useState(false);
     // Phase 7g (gap G2): after a successful Run the form collapses and this line ("Queued 4 evals: …") stands in its
@@ -1068,6 +1069,7 @@ export default function EvalPanel({ projectId, onNextStep, workflow, openSection
                     refreshKey={evalJobsDoneKey}
                     seedRuns={seedGroupRuns(selectedRun as { config?: Record<string, unknown> | null } | null)}
                     quickRun={quickRunInfo((selectedRun as { config?: Record<string, unknown> | null } | null)?.config)}
+                    notEvaluable={summaryFor && summaryFor.runId === selectedExp ? summaryFor.skipReason : null}
                     safetyRisk={scorecard?.overall_risk ?? null}
                     onOpenDetails={() => setLocalOpen((prev) => ({ id: 'verdict-details', nonce: (prev?.nonce ?? 0) + 1 }))}
                     slicesHref={resultsPath(projectId, 'failures', 'open=failures-tools')}
@@ -1081,7 +1083,14 @@ export default function EvalPanel({ projectId, onNextStep, workflow, openSection
                     hideTryBox
                     verdictShowsLift={verdictShowsLift}
                     onSummary={(expId, summary) => {
-                        if (expId != null) setSummaryFor({ runId: expId, evaluable: !cannotBeEvaluated(summary) && !summary?.seed_group_leader });
+                        if (expId != null) {
+                            const reason = summary?.auto_eval_skip_reason;
+                            setSummaryFor({
+                                runId: expId,
+                                evaluable: !cannotBeEvaluated(summary) && !summary?.seed_group_leader,
+                                skipReason: reason === 'simulated_run' || reason === 'no_model_weights' ? reason : null,
+                            });
+                        }
                     }}
                     onResolved={(expId) => {
                         if (!userPickedRunRef.current && expId !== selectedExpRef.current) void loadResults(expId);

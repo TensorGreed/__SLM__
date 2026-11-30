@@ -22,7 +22,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from '../../api/client';
 import EmptyState from '../shared/EmptyState';
-import { errorDetail, forkNotice, type ResumeFromResponse } from './checkpointsPanelUtils';
+import { checkpointShownPath, errorDetail, forkNotice, type ResumeFromResponse } from './checkpointsPanelUtils';
 
 interface ExperimentSummary {
     id: number;
@@ -41,6 +41,9 @@ interface CheckpointRow {
     eval_loss: number | null;
     metrics_blob: Record<string, unknown>;
     path: string;
+    /** The path relative to the project directory (``experiments/<run>/…``); the table shows this, never the
+     *  absolute ``path`` (older backends: absent, the file name is shown). */
+    display_path?: string;
     is_best: boolean;
     promoted_at: string | null;
     created_at: string | null;
@@ -264,8 +267,8 @@ export default function CheckpointsPanel({
                                     )}
                                 </td>
                                 <td>{formatTimestamp(row.promoted_at)}</td>
-                                <td className="checkpoints-panel__path" title={row.path}>
-                                    {row.path}
+                                <td className="checkpoints-panel__path" title={checkpointShownPath(row)}>
+                                    {checkpointShownPath(row)}
                                 </td>
                                 <td>
                                     <div className="checkpoints-panel__row-actions">

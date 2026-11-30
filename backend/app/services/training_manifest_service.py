@@ -242,7 +242,41 @@ async def _resolve_dataset_snapshot_ids(
     return snapshots
 
 
+def effective_chat_template(config: dict[str, Any] | None, output_dir: str | None = None) -> dict[str, Any]:
+    """The prompt format the trainer actually used, next to the ``chat_template`` preset the config carries.
+
+    App fixes slice 3 (S11-e): the manifest showed the preset (``llama3`` by default) even when the trainer wrapped
+    the rows with the tokenizer's own template (``use_tokenizer_chat_template``, default on for causal-LM runs).
+    ``used``: "tokenizer" (the tokenizer's own template), "raw_prompt" (the tokenizer has none), or the preset name.
+    ``source``: "training_report" (what the finished run recorded) or "config" (what the config implies; a run
+    still in flight). ``resolved_config`` keeps the preset unchanged (a rerun reads it).
+    """
+    cfg = config if isinstance(config, dict) else {}
+    preset = str(cfg.get("chat_template") or "llama3")
+    recorded = None
+    if output_dir:
+        from types import SimpleNamespace
+
+        from app.services.export_service import training_chat_wrap
+
+        recorded = training_chat_wrap(SimpleNamespace(output_dir=output_dir))
+    if recorded:
+        if recorded == "tokenizer_chat_template":
+            used = "tokenizer"
+        elif recorded.startswith("preset:"):
+            used = recorded.split(":", 1)[1] or preset
+        else:
+            used = recorded
+        return {"used": used, "preset": preset, "source": "training_report"}
+    task = str(cfg.get("task_type") or "causal_lm").strip().lower()
+    use_tokenizer = cfg.get("use_tokenizer_chat_template")
+    tokenizer_on = use_tokenizer is None or str(use_tokenizer).strip().lower() not in {"false", "0", "no", "off"}
+    used = "tokenizer" if task == "causal_lm" and tokenizer_on else preset
+    return {"used": used, "preset": preset, "source": "config"}
+
+
 def serialize_training_manifest(row: TrainingManifest) -> dict[str, Any]:
+    output_dir = (row.artifact_ids or {}).get("output_dir") if isinstance(row.artifact_ids, dict) else None
     return {
         "id": int(row.id),
         "experiment_id": int(row.experiment_id),
@@ -271,6 +305,7 @@ def serialize_training_manifest(row: TrainingManifest) -> dict[str, Any]:
             "config_hash": row.tokenizer_config_hash,
         },
         "seed": row.seed,
+        "chat_template": effective_chat_template(row.resolved_config, output_dir),
         "resolved_config": dict(row.resolved_config or {}),
         "env": {
             "git_sha": row.git_sha,

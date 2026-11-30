@@ -741,6 +741,16 @@ describe('VerdictCard', () => {
         expect(screen.queryByTestId('verdict-card-lifts')).toBeNull();
     });
 
+    it('a simulated / weightless run says there is nothing to score (not "Not scored yet... Score this run")', () => {
+        const { unmount } = renderCard([], null, { notEvaluable: 'simulated_run' });
+        expect(screen.queryByTestId('verdict-card-not-scored')).toBeNull();
+        expect(screen.getByTestId('verdict-card-not-evaluable')).toHaveTextContent('simulated run');
+        unmount();
+        renderCard([], null, { notEvaluable: 'no_model_weights' });
+        expect(screen.queryByTestId('verdict-card-not-scored')).toBeNull();
+        expect(screen.getByTestId('verdict-card-not-evaluable')).toHaveTextContent('saved no model weights');
+    });
+
     it('phase 7k: a seed-group leader with no aggregate yet says its scores are on each seed (not "Not scored yet")', () => {
         renderCard([], null, { seedRuns: [5, 6, 7] });
         expect(screen.queryByTestId('verdict-card-not-scored')).toBeNull();

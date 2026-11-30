@@ -23,6 +23,13 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+On Linux, `pip install torch` from PyPI pulls the CUDA build (several GB of NVIDIA wheels), even on a machine with no GPU. For a CPU-only machine, install the CPU wheel first, then the rest:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt     # torch is already installed, so pip keeps the CPU build
+```
+
 The backend reads `backend/.env` (start it from `backend/`). `.env.example` sets `AUTH_BOOTSTRAP_API_KEY`, which gives the `admin` login admin rights; without a `.env`, `admin` is created as an engineer with **no project access** and you are stuck after login.
 
 ### No GPU, no Redis: turn on the local runtime

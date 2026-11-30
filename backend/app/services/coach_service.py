@@ -2849,7 +2849,22 @@ async def _eval_gaps_rollup_nudge(
     detectable pre-first-eval, and the regression-baseline signal
     self-silences until a run has completed.
     """
+    from app.models.experiment import Experiment
     from app.services.eval_gap_service import scan_eval_gaps
+    from app.services.post_training_eval_service import is_simulated_run
+
+    # App fixes slice 3 (F): the project's latest run is simulated (a loss curve, no weights): it cannot be scored,
+    # so "Eval setup has N warnings" is not something the user can act on yet. Quiet until a real run.
+    latest_run = (
+        await db.execute(
+            select(Experiment)
+            .where(Experiment.project_id == project_id)
+            .order_by(Experiment.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest_run is not None and is_simulated_run(latest_run):
+        return None
 
     try:
         report = await scan_eval_gaps(db, project_id)

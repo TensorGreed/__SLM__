@@ -49,10 +49,12 @@ class TestSprint1(unittest.IsolatedAsyncioTestCase):
         # Mock GPU check
         mock_which.return_value = "/usr/bin/nvidia-smi"
         mock_run.return_value.returncode = 0
-        mock_run.return_value.stdout = "NVIDIA GeForce RTX 4090, 24576"
+        mock_run.return_value.stdout = "0, GPU-0000aaaa, NVIDIA GeForce RTX 4090, 24576"
         
         settings.STRICT_EXECUTION_MODE = False
-        readiness = await get_project_readiness(1)
+        env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+        with patch.dict(os.environ, env, clear=True):
+            readiness = await get_project_readiness(1)
         
         self.assertEqual(readiness["project_id"], 1)
         self.assertEqual(readiness["status"], "pass")

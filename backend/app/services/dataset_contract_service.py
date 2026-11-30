@@ -200,7 +200,7 @@ def analyze_prepared_dataset_contract(
 
     if not train_file.exists():
         errors.append(
-            f"Prepared training dataset missing at {train_file}. Run the split in Data → Split before training."
+            "No prepared training data yet (prepared/train.jsonl). Run the split in Data → Split before training."
         )
         return {
             "ok": False,

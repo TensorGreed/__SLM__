@@ -131,6 +131,7 @@ class EvalGapTests(unittest.TestCase):
         *,
         status: ExperimentStatus = ExperimentStatus.COMPLETED,
         with_promoted_checkpoint: bool = False,
+        config: dict | None = None,
     ) -> int:
         async def _add() -> int:
             async with async_session_factory() as db:
@@ -139,7 +140,7 @@ class EvalGapTests(unittest.TestCase):
                     name=f"exp-{uuid.uuid4().hex[:6]}",
                     description="",
                     base_model="HuggingFaceTB/SmolLM2-135M-Instruct",
-                    config={},
+                    config=dict(config or {}),
                     status=status,
                 )
                 db.add(exp)
@@ -356,6 +357,29 @@ class EvalGapTests(unittest.TestCase):
         self.assertEqual(
             card["action"]["params"]["target"], "eval-gaps-panel"
         )
+
+    def test_regression_baseline_ignores_simulated_runs(self):
+        # App fixes slice 3 (F): a simulated run has no weights to pin; it does not make the reference "missing".
+        pid = self._make_project(recipe_id="classification")
+        self._add_experiment(pid, config={"_runtime": {"runtime_id": "builtin.simulate", "backend": "simulate"}})
+        body = self.client.get(f"/api/projects/{pid}/eval-gaps").json()
+        sig = _signal_by_id(body, "eval_gaps.no_regression_baseline")
+        assert sig is not None
+        self.assertEqual(sig["severity"], "ok")
+        self.assertFalse(sig["context"]["has_completed_runs"])
+
+    def test_coach_eval_stage_quiet_when_latest_run_simulated(self):
+        # App fixes slice 3 (F): no "Eval setup has N warnings" while the latest run is simulated (it cannot be
+        # scored), even with a real unpinned run before it.
+        pid = self._make_project(recipe_id="classification")
+        self._add_experiment(pid, with_promoted_checkpoint=False)
+        self._add_experiment(pid, config={"_runtime": {"runtime_id": "builtin.simulate", "backend": "simulate"}})
+        resp = self.client.get(f"/api/projects/{pid}/coach/eval")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        suggestions = resp.json()
+        if isinstance(suggestions, dict) and "suggestions" in suggestions:
+            suggestions = suggestions["suggestions"]
+        self.assertEqual([s for s in suggestions if s.get("id") == "eval:gaps-rollup"], [])
 
     def test_coach_eval_stage_silent_when_no_eval_gaps(self):
         # No recipe — the eval gap scanner emits the no-recipe block,

@@ -221,6 +221,16 @@ export default function TrainingValidationSection({
                   </ul>
                 </div>
               )}
+              {Array.isArray(preflightPreview.notes) && preflightPreview.notes.length > 0 && (
+                <div className="training-preflight-panel__section" data-testid="training-preflight-notes">
+                  <div className="training-preflight-panel__section-title">Notes</div>
+                  <ul className="training-preflight-panel__list u-meta">
+                    {preflightPreview.notes.map((item, idx) => (
+                      <li key={`preflight-note-${idx}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {modelSelectionSummary.hasAny && (
                 <div className="training-preflight-panel__section">
                   <div className="training-preflight-panel__section-title">Model Selection Snapshot</div>

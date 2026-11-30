@@ -4,6 +4,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -4301,6 +4302,13 @@ async def alignment_preference_dataset_filter(
     return report
 
 
+def _retrain_from_feedback_run_name(now: datetime | None = None) -> str:
+    """The retrain run's name, stamped in the server's local time (app fixes slice 3, S7-i; it used UTC and,
+    with no ``datetime`` import, raised NameError on every call)."""
+    stamp = (now or datetime.now().astimezone()).strftime("%Y-%m-%d %H:%M")
+    return f"Retrain from Feedback - {stamp}"
+
+
 @router.post("/alignment/retrain-from-feedback")
 async def alignment_retrain_from_feedback(
     project_id: int,
@@ -4354,7 +4362,7 @@ async def alignment_retrain_from_feedback(
 
     # 5. Create and Start Experiment
     experiment_data = ExperimentCreate(
-        name=f"Retrain from Feedback - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}",
+        name=_retrain_from_feedback_run_name(),
         description=f"Auto-retrain run using {composed.get('playground_rows', 0)} playground feedback pairs.",
         training_mode=TrainingMode(resolved["recipe"]["training_mode"]),
         config=recipe_config,

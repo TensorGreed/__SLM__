@@ -169,6 +169,9 @@ brewslm logs timeline  --project 1 --stage training --severity error --since 1d
 brewslm logs clusters  --project 1
 ```
 
+The GPU check lists only the GPUs the backend process can use: it honours the server's `CUDA_VISIBLE_DEVICES`
+(index or `GPU-` UUID), and warns when that setting hides every GPU (training there runs on CPU).
+
 ## Deploy
 
 ```sh

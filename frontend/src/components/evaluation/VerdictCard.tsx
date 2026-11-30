@@ -281,7 +281,15 @@ interface VerdictCardProps {
     seedRuns?: number[] | null;
     /** Phase 7l: the run was made by the quick CPU preset (``quickRunInfo(run.config)``); null / absent otherwise. */
     quickRun?: QuickRunInfo | null;
+    /** The run cannot be scored at all (the summary's ``auto_eval_skip_reason``: a simulated run, or one that saved
+     *  no model weights); null / absent otherwise. Replaces the "Not scored yet, run an evaluation" hint. */
+    notEvaluable?: 'simulated_run' | 'no_model_weights' | null;
 }
+
+const NOT_EVALUABLE_TEXT: Record<'simulated_run' | 'no_model_weights', string> = {
+    simulated_run: 'Nothing to score: this is a simulated run (a loss curve only, no model weights). Train a real run to score it against the base model.',
+    no_model_weights: 'Nothing to score: this run saved no model weights. Train it again (or pick a run that saved weights) to score it against the base model.',
+};
 
 const GATE_BADGE: Record<VerdictGateStatus, { label: string; className: string }> = {
     pass: { label: 'PASS', className: 'badge-success' },
@@ -541,6 +549,7 @@ export default function VerdictCard({
     refreshKey = '',
     seedRuns = null,
     quickRun = null,
+    notEvaluable = null,
 }: VerdictCardProps) {
     const perSet = verdictResultsPerSet(results);
     const shown = perSet.filter((r) => !isStringMatchAside(r, perSet));
@@ -573,7 +582,11 @@ export default function VerdictCard({
                 </p>
             )}
 
-            {experimentId != null && shown.length === 0 && seedRuns === null && (
+            {experimentId != null && shown.length === 0 && seedRuns === null && notEvaluable !== null && (
+                <p className="u-hint" data-testid="verdict-card-not-evaluable">{NOT_EVALUABLE_TEXT[notEvaluable]}</p>
+            )}
+
+            {experimentId != null && shown.length === 0 && seedRuns === null && notEvaluable === null && (
                 <p className="u-hint" data-testid="verdict-card-not-scored">
                     Not scored yet. Run an evaluation below; the automatic base-vs-fine-tuned check (when it is on) scores the test
                     examples after training.

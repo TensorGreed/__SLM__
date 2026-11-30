@@ -314,13 +314,17 @@ async def _regression_baseline_signal(
 
     # Soften the severity when no run has even completed yet — there's
     # nothing to promote, so flagging "no baseline" is just noise.
+    # App fixes slice 3 (F): a simulated run (a loss curve, no weights) has no checkpoint to pin, so it does not
+    # count as a completed run here.
+    from app.services.post_training_eval_service import is_simulated_run
+
     completed_result = await db.execute(
         select(Experiment).where(
             Experiment.project_id == project_id,
             Experiment.status == ExperimentStatus.COMPLETED,
-        ).limit(1)
+        )
     )
-    has_completed = completed_result.scalar_one_or_none() is not None
+    has_completed = any(not is_simulated_run(exp) for exp in completed_result.scalars())
     if not has_completed:
         return _make_signal(
             id="eval_gaps.no_regression_baseline",

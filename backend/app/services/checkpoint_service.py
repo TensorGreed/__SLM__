@@ -49,6 +49,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.experiment import Checkpoint, Experiment, TrainingMode
 from app.models.training_manifest import TrainingManifest
 from app.services.training_service import (
@@ -63,6 +64,32 @@ _RESUME_KEY = "_resume_from"
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def checkpoint_display_path(file_path: str | None) -> str:
+    """A checkpoint's path for display, relative to its project directory (``experiments/<run>/…``).
+
+    App fixes slice 3 (J): the UI never shows an absolute ``DATA_DIR`` path. A path under
+    ``DATA_DIR/projects/<id>/`` drops that prefix; any other path under ``DATA_DIR`` is shown relative to it;
+    a path outside ``DATA_DIR`` shows its last two parts (the run folder and the checkpoint).
+    """
+    raw = str(file_path or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw)
+    if not path.is_absolute():
+        return path.as_posix()
+    try:
+        rel = path.relative_to(Path(settings.DATA_DIR).resolve())
+    except ValueError:
+        try:
+            rel = path.relative_to(Path(settings.DATA_DIR))
+        except ValueError:
+            return Path(*path.parts[-2:]).as_posix() if len(path.parts) >= 2 else path.name
+    parts = rel.parts
+    if len(parts) > 2 and parts[0] == "projects":
+        return Path(*parts[2:]).as_posix()
+    return rel.as_posix()
 
 
 def serialize_checkpoint(ckpt: Checkpoint) -> dict[str, Any]:
@@ -89,6 +116,7 @@ def serialize_checkpoint(ckpt: Checkpoint) -> dict[str, Any]:
         "eval_loss": evl,
         "metrics_blob": dict(ckpt.metrics or {}),
         "path": str(ckpt.file_path or ""),
+        "display_path": checkpoint_display_path(ckpt.file_path),
         "is_best": bool(ckpt.is_best),
         "promoted_at": ckpt.promoted_at.isoformat() if ckpt.promoted_at else None,
         "created_at": ckpt.created_at.isoformat() if ckpt.created_at else None,

@@ -384,7 +384,7 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 
 - Simulate runtime writes every streamed point to `<output_dir>/simulated_metrics_history.json` (every 10 steps + at the end); `GET .../runs/{id}/checkpoints` returns it as `metrics_history` and a finished run's chart prefers it over the sparse checkpoint rows (real runs: `metrics.jsonl` since phase 7i, below).
 - The `training_start` watcher takes `max(latest checkpoint step, last history step)`, so the bell tracks the Train page for simulate runs (real runs: `live_progress.json`, app-fix slice 2 below).
-- Preflight skips the "bitsandbytes is not installed" warning when the runtime is `builtin.simulate`; the launch confirm shows "Simulated: no GPU used" instead of GPU-hours / USD / CO2.
+- Preflight skips the bitsandbytes optimizer note when the runtime is `builtin.simulate` (on other runtimes it is a quiet `notes` line since app-fix slice 3); the launch confirm shows "Simulated: no GPU used" instead of GPU-hours / USD / CO2.
 - On running -> completed: `CheckpointsPanel` re-fetches (Run status), and Runner output drops stale tqdm lines and ends with "Run completed." (`finalizeRunnerLogs`).
 
 ## Real-run epoch total + final loss curve (phase 7i, 2026-11-23)
@@ -563,3 +563,40 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   10 checks over the run" under Eval Steps. `train_token_classification.py` ignores the flag. Tests:
   `test_simulated_run_plan_and_eval_cadence.py`, `test_training_config_gap_service.py`,
   `TrainingPanel.evalCadence.test.tsx`.
+
+## App fixes slice 3: simulated-run polish and no absolute paths (2026-11-30)
+
+- **Preflight `notes` (C)**: `run_training_preflight` returns a `notes` list next to errors / warnings / hints: quiet
+  info lines for a fallback that applies by itself. `paged_adamw_8bit` (the kept default) without bitsandbytes is a
+  note ("the trainer uses adamw_torch instead (no action needed)"), no longer a warning on every run;
+  `TrainingValidationSection` shows them under "Notes". Not on `builtin.simulate`.
+- **Simulate has no precision warnings (G)**: no "bf16 requested ..." / "flash_attention requested ..." warnings on
+  `builtin.simulate` (it never loads a model). Real runtimes unchanged.
+- **No absolute paths in preflight (K)**: a missing split reads "No prepared training data yet
+  (prepared/train.jsonl). Run the split in Data → Split before starting training." (still blocking on a real
+  runtime, a warning on simulate); the val warning is "No validation split (prepared/val.jsonl)" and only shows once
+  a train split exists. `dataset_contract_service` / `alignment_service` messages name `prepared/train.jsonl` (or
+  the pairs file's name) too. `capability_summary.dataset` keeps the absolute paths (data, not shown).
+- **Checkpoint paths (J)**: `serialize_checkpoint` adds `display_path` (`checkpoint_display_path`: relative to
+  `DATA_DIR/projects/<id>/`, e.g. `experiments/34/checkpoints/step-100.json`; outside `DATA_DIR` the last two
+  parts); `path` stays absolute for API / CLI callers. `CheckpointsPanel` shows `display_path`
+  (`checkpointShownPath`; an older backend without it: last two parts of `path`).
+- **Run names in local time (S7-i)**: the form's blank-name default and the quick CPU run use
+  `runNameStamp()` (`run-YYYY-MM-DD-HHMM`, browser local time; was UTC). Retrain from feedback
+  (`POST .../alignment/retrain-from-feedback`) names its run with `_retrain_from_feedback_run_name()` in the server's
+  local time; it used `datetime` / `timezone` without importing them, so every call 500'd (NameError).
+- **Manifest prompt format (S11-e)**: `serialize_training_manifest` adds `chat_template: {used, preset, source}`
+  (`training_manifest_service.effective_chat_template`): `used` is "tokenizer" when the trainer wrapped rows with the
+  tokenizer's own template (causal-LM + `use_tokenizer_chat_template` not off), "raw_prompt" when the run recorded the
+  tokenizer had none, else the preset; a finished run's `training_report.json` (`chat_template_rewrap`) wins
+  (`source: training_report`) over the config (`source: config`). `resolved_config.chat_template` keeps the preset
+  (a rerun reads it).
+- **Doctor and `CUDA_VISIBLE_DEVICES` (S0-2)**: `readiness_service` queries `nvidia-smi` for index + uuid and
+  lists only the GPUs `CUDA_VISIBLE_DEVICES` leaves visible (index or `GPU-` uuid prefix); set but empty / `-1`
+  → WARN "hides every GPU nvidia-smi sees; training in this process runs on CPU".
+- **CPU-only install (S0-1)**: README, `backend/requirements.txt`, slm-docs quickstart + install say Linux PyPI
+  `torch` is the CUDA build and give `pip install torch --index-url https://download.pytorch.org/whl/cpu` first.
+- Tests: `test_preflight_quiet_notes.py`, `test_checkpoint_display_path.py`, `test_readiness_cuda_visible.py`,
+  `test_retrain_from_feedback_name.py`, `test_manifest_chat_template.py`, `test_phase65_training_manifest.py` (key
+  set), `test_sprint1.py` (nvidia-smi output shape); `TrainingValidationSection.test.tsx`,
+  `CheckpointsPanel.test.tsx`, `trainingPanelUtils.test.ts`.

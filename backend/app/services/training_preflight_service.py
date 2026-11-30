@@ -672,7 +672,11 @@ def run_training_preflight(
     config: dict[str, Any],
     base_model: str | None = None,
 ) -> dict[str, Any]:
-    """Run preflight checks before launching a training experiment."""
+    """Run preflight checks before launching a training experiment.
+
+    ``notes`` (in the result) are quiet info lines: a fallback that applies by itself and needs no action.
+    Messages name project files relative to the project directory, never an absolute ``DATA_DIR`` path.
+    """
     resolved_config = dict(config or {})
     if base_model:
         resolved_config.setdefault("base_model", base_model)
@@ -680,6 +684,7 @@ def run_training_preflight(
     warnings: list[str] = []
     errors: list[str] = []
     hints: list[str] = []
+    notes: list[str] = []
 
     model_id = str(resolved_config.get("base_model") or base_model or "").strip()
     model_compat = evaluate_training_base_model_compatibility(base_model=model_id)
@@ -912,8 +917,11 @@ def run_training_preflight(
         )
     if str(resolved_config.get("optimizer", "adamw_torch")).strip().lower() == "paged_adamw_8bit":
         if not dependencies.get("bitsandbytes", False) and not is_simulate_runtime:
-            warnings.append(
-                "bitsandbytes is not installed; optimizer will fall back to adamw_torch."
+            # App fixes slice 3 (C): the trainer falls back to adamw_torch by itself; a quiet note, not a warning
+            # on every run where bitsandbytes is absent (CPU, some GPUs).
+            notes.append(
+                "Optimizer: paged_adamw_8bit needs bitsandbytes, which is not installed here; "
+                "the trainer uses adamw_torch instead (no action needed)."
             )
 
     runtime_environment: dict[str, Any] = {
@@ -945,15 +953,19 @@ def run_training_preflight(
                 except Exception:
                     runtime_environment["bf16_supported"] = False
 
-            if use_bf16 and cuda_available and not runtime_environment["bf16_supported"]:
+            # App fixes slice 3 (G): a simulated run never loads a model, so precision / attention fallbacks
+            # do not apply to it.
+            if is_simulate_runtime:
+                pass
+            elif use_bf16 and cuda_available and not runtime_environment["bf16_supported"]:
                 warnings.append(
                     "bf16 requested but current GPU/runtime reports bf16 unsupported; runtime may fall back."
                 )
-            if use_bf16 and not cuda_available:
+            if use_bf16 and not cuda_available and not is_simulate_runtime:
                 warnings.append(
                     "bf16 requested but CUDA is not available; runtime will train in non-bf16 mode."
                 )
-            if use_flash_attention and not cuda_available:
+            if use_flash_attention and not cuda_available and not is_simulate_runtime:
                 warnings.append(
                     "flash_attention requested but CUDA is not available; runtime will fall back."
                 )
@@ -969,11 +981,12 @@ def run_training_preflight(
     media_contract: dict[str, Any] | None = None
     alignment_contract: dict[str, Any] | None = None
     alignment_quality: dict[str, Any] | None = None
+    # App fixes slice 3 (K): name the files relative to the project directory (no absolute DATA_DIR path).
     if not train_exists:
         if is_simulate_runtime:
             warnings.append(
                 (
-                    f"Prepared training dataset missing at {train_file}. "
+                    "No prepared training data yet (prepared/train.jsonl). "
                     "Built-in simulate runtime can still run without dataset artifacts."
                 )
             )
@@ -983,16 +996,16 @@ def run_training_preflight(
         else:
             errors.append(
                 (
-                    f"Prepared training dataset missing at {train_file}. "
-                    "Run dataset split/prep before starting training."
+                    "No prepared training data yet (prepared/train.jsonl). "
+                    "Run the split in Data → Split before starting training."
                 )
             )
             hints.append(
                 "Go to Data → Split, run the split, and verify train.jsonl is created before starting training."
             )
-    if not val_exists:
+    if not val_exists and train_exists:
         warnings.append(
-            f"Validation dataset not found at {val_file}; evaluation during training may be skipped."
+            "No validation split (prepared/val.jsonl); evaluation during training may be skipped."
         )
     if train_exists:
         dataset_contract = analyze_prepared_dataset_contract(
@@ -1253,6 +1266,7 @@ def run_training_preflight(
         "errors": errors,
         "warnings": warnings,
         "hints": hints,
+        "notes": notes,
         "capability_summary": capability_summary,
     }
 

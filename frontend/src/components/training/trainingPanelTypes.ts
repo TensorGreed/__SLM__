@@ -92,6 +92,8 @@ export interface TrainingPreflightReport {
   errors: string[];
   warnings: string[];
   hints?: string[];
+  /** Quiet info lines: a fallback that applies by itself and needs no action (e.g. the optimizer fallback). */
+  notes?: string[];
   capability_summary?: Record<string, unknown>;
 }
 

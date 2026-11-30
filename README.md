@@ -32,8 +32,15 @@ git clone https://github.com/TensorGreed/__SLM__.git brewslm
 cd brewslm/backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt     # CPU profile; GPU profile: see "GPU install" below
+pip install -r requirements.txt     # default profile; GPU profile: see "GPU install" below
 cp .env.example .env                # the backend reads backend/.env (run it from backend/)
+```
+
+On Linux, `pip install torch` from PyPI pulls the CUDA build (several GB of NVIDIA wheels), even on a machine with no GPU. For a CPU-only machine, install the CPU wheel first, then the rest:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt     # torch is already installed, so pip keeps the CPU build
 ```
 
 `.env.example` sets `AUTH_BOOTSTRAP_API_KEY`, which makes `admin` an admin. Without a `.env`, `admin` is created as an engineer with no project access.
@@ -144,7 +151,7 @@ pip install -r requirements-gpu.txt
 Notes:
 - Default local DB is SQLite (`sqlite+aiosqlite:///./data/slm_platform.db`); a relative SQLite path resolves against the repo root, so it is the same file whichever directory you start from.
 - With `ALLOW_SQLITE_AUTOCREATE=true` (default), tables auto-create on startup. Existing tables are not migrated by it: that is what `alembic upgrade head` is for.
-- For Linux aarch64 systems, use your vendor/official CUDA torch wheel (PyPI `torch` is often CPU-only).
+- PyPI `torch` on Linux x86_64 is the CUDA build; for CPU-only use `pip install torch --index-url https://download.pytorch.org/whl/cpu` before the requirements (step 1). For Linux aarch64 systems, use your vendor/official CUDA torch wheel (PyPI `torch` there may be CPU-only).
 - Verify torch runtime before training:
 
 ```bash

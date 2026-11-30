@@ -81,6 +81,7 @@ import {
   timeLimitSecondsFromHours,
   finalizeRunnerLogs,
   metricsAfterHistoryFetch,
+  runNameStamp,
 } from './trainingPanelUtils';
 
 
@@ -1738,7 +1739,7 @@ export default function TrainingPanel({
       setPendingStartExperiment(waitingFormRun);
       return;
     }
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
+    const stamp = runNameStamp();
     setPendingFormLaunch({ name: name.trim() || `run-${stamp}`, config: buildTrainingConfigPayload(), baseModel });
   };
 
@@ -1781,7 +1782,7 @@ export default function TrainingPanel({
 
   const openQuickRunConfirm = () => {
     if (formCreating) return;
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
+    const stamp = runNameStamp();
     setPendingFormLaunch({
       name: `quick-cpu-${stamp}`,
       config: buildQuickCpuRunConfig(buildTrainingConfigPayload()),

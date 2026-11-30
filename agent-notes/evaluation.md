@@ -2162,3 +2162,14 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   top-failure-cluster nudge clusters the run's validation result when the latest eval is held out
   (`coach_service._read_validation_eval_for`) and names the set in the title; `context.clustered_dataset_name`.
   Residual: other paraphrase playbooks still sample anchors from GOLD_DEV + GOLD_TEST (unchanged).
+
+## App fixes slice 3: nothing to score on a simulated run (2026-11-30)
+
+- **Verdict card (E)**: `VerdictCard` takes `notEvaluable` (`'simulated_run' | 'no_model_weights' | null`);
+  `EvalPanel` passes the summary card's `auto_eval_skip_reason` for the selected run (`summaryFor.skipReason`, the
+  same answer `cannotBeEvaluated` reads). With no scores it says "Nothing to score: this is a simulated run ..." /
+  "... saved no model weights ..." (`verdict-card-not-evaluable`) instead of "Not scored yet. Run an evaluation
+  below". Test: `VerdictCard.test.tsx`.
+- **Coach eval-gap roll-up (F)**: `_eval_gaps_rollup_nudge` is silent while the project's latest run is simulated
+  (`post_training_eval_service.is_simulated_run`), and `eval_gap_service._regression_baseline_signal` does not count
+  simulated runs as completed (nothing to pin). Tests: `test_eval_gap_service.py`.

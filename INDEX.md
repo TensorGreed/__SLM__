@@ -955,6 +955,7 @@ session-start guidance.
 - `backend/tests/test_chat_template_rewrap.py` — Tests for the opt-in chat-template re-wrap pass
 - `backend/tests/test_check_seeds_endpoint.py` — ``POST /evaluation/summary/check-seeds`` — the multi-seed option for the
 - `backend/tests/test_checked_decoding.py` — Checked decoding (Epic Y1 + Y4): verify-and-retry at eval time, opt-in.
+- `backend/tests/test_checkpoint_display_path.py` — App fixes slice 3 (J): checkpoint rows carry a display path relative to the project (never absolute).
 - `backend/tests/test_checkpoint_registry.py` — Unit tests for the warm-start checkpoint registry (Track 1, Epic B).
 - `backend/tests/test_checkpoint_resume_real.py` — Resume a real (external-runtime) run from one of its Trainer checkpoints.
 - `backend/tests/test_classification_adapter_prompt_wrap.py` — β-fix tests — classification-label adapter writes the production
@@ -1088,6 +1089,7 @@ session-start guidance.
 - `backend/tests/test_llm_budget.py` — Playground cloud-chat metering + the monthly cloud-LLM budget.
 - `backend/tests/test_llm_spend.py` — Cloud-LLM cost beyond relabels: usage metering at every cloud call site,
 - `backend/tests/test_local_process_runtime.py` — Phase 7l: ``builtin.local_process`` -- real training spawned by the API process (no Redis, no Celery).
+- `backend/tests/test_manifest_chat_template.py` — App fixes slice 3 (S11-e): the training manifest says which prompt format the trainer used.
 - `backend/tests/test_manifest_field_match_stamp.py` — T2 (2026-11-20): a plain Q&A project's prepared manifest was stamped ``output_schema.scoring_mode:
 - `backend/tests/test_mcp_client.py` — MCP client: stdio via the fake server (allow-listed by absolute path), streamable HTTP via
 - `backend/tests/test_mcp_server.py` — BrewSLM MCP server (G11): protocol, tools, error mapping, import hygiene.
@@ -1242,6 +1244,7 @@ session-start guidance.
 - `backend/tests/test_predefined_split_import.py` — POST /dataset/predefined-split: import train / val / test files with exact
 - `backend/tests/test_predefined_split_recipe_config.py` — Predefined-split import on recipe projects whose prompt needs the recipe's adapter config
 - `backend/tests/test_predefined_split_tool_block.py` — Predefined-split import on a tool-calling project with a tool catalog: imported rows must carry the
+- `backend/tests/test_preflight_quiet_notes.py` — App fixes slice 3 (C / G / K): training preflight polish.
 - `backend/tests/test_probe_pack_generative.py` — Coach-stage-2 phase 10 — generative predict_fn wiring for probes.
 - `backend/tests/test_probe_pack_service.py` — Coach-stage-2 phase 8 — platform-authored held-out probe packs.
 - `backend/tests/test_probe_runner.py` — Coach-stage-2 phase 9 — probe runner scoring + aggregation.
@@ -1261,11 +1264,13 @@ session-start guidance.
 - `backend/tests/test_rag_protocol_recipe.py` — Tests for the rag-protocol recipe + its three playbooks (Arc R-1).
 - `backend/tests/test_random_split_input_rejection.py` — Random split: classification reads sentence / premise+hypothesis / comment / review columns,
 - `backend/tests/test_reader_packaging.py` — Packaging a passage reader (a causal LM trained with retrieved passages):
+- `backend/tests/test_readiness_cuda_visible.py` — App fixes slice 3 (S0-2): ``brewslm doctor``'s GPU check honours CUDA_VISIBLE_DEVICES.
 - `backend/tests/test_real_training_path.py` — The core training loop on the REAL runtime, end to end, through the API.
 - `backend/tests/test_recipe_apply_service.py` — Tests for recipe_apply_service — applying a Theme 2 recipe pick
 - `backend/tests/test_recipe_service.py` — Tests for the task-shape recipe registry + header-based shape sniffer.
 - `backend/tests/test_relabel_batch.py` — Anthropic Message Batches for span relabels: create / poll / results
 - `backend/tests/test_remediation_tracking.py` — Tests for the remediation tracking service + API (E2).
+- `backend/tests/test_retrain_from_feedback_name.py` — App fixes slice 3: POST /training/alignment/retrain-from-feedback names its run without crashing.
 - `backend/tests/test_retrieval_decisions.py` — Pin decisions (retrieval_decisions_service): append-only record of what
 - `backend/tests/test_retrieval_reranker.py` — Cross-encoder reranking + per-project retrieval settings.
 - `backend/tests/test_row_context_eval.py` — Held-out eval with per-row task context, end to end through ``/evaluation/run-heldout`` (inference
@@ -1582,6 +1587,7 @@ session-start guidance.
 - `frontend/src/components/training/TrainingPanel.payload.test.tsx` — Payload equivalence for the Train form (UI simplification pass, phase 4).
 - `frontend/src/components/training/TrainingPanel.quickCpu.test.tsx` — Phase 7l: the "Quick real run (CPU)" card on Train.
 - `frontend/src/components/training/TrainingPanel.test.tsx` — _(no docstring)_
+- `frontend/src/components/training/TrainingValidationSection.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/WarmStartDeltaChart.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/WhyThisPlanPanel.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/quickCpuRun.test.ts` — _(no docstring)_

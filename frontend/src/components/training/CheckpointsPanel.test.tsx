@@ -68,6 +68,7 @@ const LIST_RESPONSE = {
             eval_loss: 1.09,
             metrics_blob: {},
             path: '/tmp/ckpts/step-150.json',
+            display_path: 'experiments/7/checkpoints/step-150.json',
             is_best: true,
             promoted_at: '2026-04-25T13:15:00Z',
             created_at: '2026-04-25T13:10:00Z',
@@ -98,6 +99,15 @@ describe('CheckpointsPanel', () => {
         expect(screen.getByText('150')).toBeInTheDocument();
         expect(screen.getByText('best')).toBeInTheDocument();
         expect(screen.getByText('1.4200')).toBeInTheDocument();
+    });
+
+    it('app fixes slice 3 (J): shows paths relative to the project, never absolute', async () => {
+        apiMock.get.mockResolvedValueOnce({ data: LIST_RESPONSE });
+        render(<CheckpointsPanel projectId={5} experiment={RUNNING_EXP} />);
+        expect(await screen.findByText('experiments/7/checkpoints/step-150.json')).toBeInTheDocument();
+        // No display_path (older backend): the last two parts only.
+        expect(screen.getByText('ckpts/step-50.json')).toBeInTheDocument();
+        expect(screen.queryByText(/^\/tmp\//)).toBeNull();
     });
 
     it('shows Pause button for RUNNING and POSTs to the pause endpoint', async () => {
