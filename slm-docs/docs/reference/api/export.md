@@ -7,7 +7,7 @@ title: Export
 
 # Export
 
-Auto-generated reference for the **Export** API. 16 endpoint(s).
+Auto-generated reference for the **Export** API. 17 endpoint(s).
 
 For curated narrative + UI / CLI walkthroughs see the corresponding section under
 [Pipeline workflows](../../workflows/pipeline-overview.md), [Deployment](../../deployment/plan.md),
@@ -267,6 +267,34 @@ Generate local serve launch templates + health/smoke curl snippets for an export
 **Request body** (optional)
 
 Content type: `application/json` — `ExportServePlanRequest \| null`
+
+**Responses**
+
+| Status | Schema | Description |
+|---|---|---|
+| `200` | `any` | Successful Response |
+| `422` | `HTTPValidationError` | Validation Error |
+
+
+### `POST /api/projects/{project_id}/export/{export_id}/smoke-test`
+
+**Smoke Test Export**
+
+Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``): a
+temporary model from the package's Modelfile answers one prompt, then is removed. 200 with
+``ok: false`` + ``message`` when Ollama is unreachable or the model fails; 400 for a non-GGUF /
+unfinished export; 404 for an unknown export.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `project_id` | `path` | `integer` | yes |  |
+| `export_id` | `path` | `integer` | yes |  |
+
+**Request body** (optional)
+
+Content type: `application/json` — `ExportSmokeTestRequest \| null`
 
 **Responses**
 

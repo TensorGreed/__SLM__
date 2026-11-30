@@ -550,7 +550,7 @@ class ExportManifestTests(unittest.IsolatedAsyncioTestCase):
                          {(unknown_id, "unknown"), (nc_id, "non_commercial")})
         notes = (Path(export.output_path) / manifest["run_dir"] / "RELEASE_NOTES.md").read_text()
         self.assertIn("## Data sources & licences", notes)
-        self.assertIn("Toy web pages (url, https://docs.example.com/): licence unknown (not verified)", notes)
+        self.assertIn("Toy web pages (url, https://docs.example.com/): licence not recorded (not verified)", notes)
         self.assertIn("licence CC-BY-NC-4.0", notes)
         self.assertIn("Toy web pages: licence unknown.", notes)
         self.assertIn("Toy dataset: non-commercial licence (CC-BY-NC-4.0).", notes)

@@ -544,7 +544,11 @@ def _validate_runner_target(
                 _check_result(
                     check_id="ollama_smoke_version",
                     passed=bool(smoke_passed),
-                    message="Ollama smoke test failed." if not smoke_passed else "Ollama smoke test succeeded.",
+                    message=(
+                        "Ollama CLI check failed (`ollama --version`)." if not smoke_passed
+                        else "Ollama CLI found (`ollama --version`; the model itself was not loaded -- "
+                        "use Run smoke test on the export to load it and ask one prompt)."
+                    ),
                     details={"output": smoke_output},
                 )
             )

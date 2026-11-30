@@ -172,7 +172,7 @@ class PartitionTests(unittest.TestCase):
         })
         self.assertIn("## Data sources & licences", text)
         self.assertIn("https://github.com/org/repo @ aaaaaaaaaaaa", text)
-        self.assertIn("licence unknown (not verified)", text)
+        self.assertIn("licence not recorded (not verified)", text)
         self.assertIn("- Docs: licence unknown.", text)
 
 

@@ -22,6 +22,15 @@ describe('modelCardLine', () => {
         );
     });
 
+    it('names the split, rows, metric and verdict of a generic card', () => {
+        expect(
+            modelCardLine({ model_card: { kind: 'generic', evaluated: true, split: 'test', rows: 120, metric: 'exact_match', verdict: 'within_noise' } }),
+        ).toEqual({ text: 'Model card: test split · 120 rows · exact_match · within noise of the base model.', warn: false });
+        const none = modelCardLine({ model_card: { kind: 'generic', evaluated: false } });
+        expect(none.warn).toBe(true);
+        expect(none.text).toContain('no score claim');
+    });
+
     it('warns that a card-less export publishes a blank Hub page', () => {
         for (const manifest of [{}, null, { span_package: null, reader_package: null }]) {
             const line = modelCardLine(manifest);

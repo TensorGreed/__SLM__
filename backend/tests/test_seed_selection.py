@@ -288,7 +288,8 @@ class SeedGroupEndpointTests(unittest.TestCase):
             self.assertIn("Seed selection: Picked seed 41 (run #%d) of 3 by validation loss (lower is better" % ids[1], notes)
             manifest = json.loads((run_dir / "manifest.json").read_text())
             self.assertEqual(manifest["seed_selection"]["metric_id"], "eval_loss")
-            self.assertFalse((run_dir / "model" / "README.md").exists())
+            # Slice 4A: the generic card names the selection too.
+            self.assertIn("**Seed selection:** Picked seed 41", (run_dir / "model" / "README.md").read_text())
 
     def test_ship_span_seed_without_evaluation_runs_the_lift_check_first(self):
         """A seed child has no EvalResult until lift-checked (the leader is

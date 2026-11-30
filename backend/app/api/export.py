@@ -60,6 +60,10 @@ class ExportPublishHubRequest(BaseModel):
     commit_message: str | None = None
 
 
+class ExportSmokeTestRequest(BaseModel):
+    prompt: str | None = None
+
+
 class ExportDeploymentValidateRequest(BaseModel):
     deployment_targets: list[str] | None = None
     run_smoke_tests: bool = True
@@ -215,6 +219,27 @@ async def publish_hub(
         raise HTTPException(404, str(e))
     except Exception as e:  # noqa: BLE001 — hub/network errors, reported as-is
         raise HTTPException(502, f"Hugging Face Hub refused the publish: {e}")
+
+
+@router.post("/{export_id}/smoke-test")
+async def smoke_test_export(
+    project_id: int,
+    export_id: int,
+    req: ExportSmokeTestRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``): a
+    temporary model from the package's Modelfile answers one prompt, then is removed. 200 with
+    ``ok: false`` + ``message`` when Ollama is unreachable or the model fails; 400 for a non-GGUF /
+    unfinished export; 404 for an unknown export."""
+    from app.services.export_service import SmokeTestUnsupported, run_export_smoke_test
+
+    try:
+        return await run_export_smoke_test(db, project_id, export_id, prompt=(req.prompt if req else None))
+    except SmokeTestUnsupported as e:
+        raise HTTPException(400, str(e))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @router.get("/deployment-targets")
@@ -395,6 +420,8 @@ async def list_all(
         {
             "id": e.id,
             "format": e.export_format.value,
+            "export_format": e.export_format.value,
+            "experiment_id": e.experiment_id,
             "status": e.status.value,
             "quantization": e.quantization,
             "output_path": e.output_path,
@@ -403,6 +430,8 @@ async def list_all(
             "file_size_bytes": e.file_size_bytes,
             "created_at": e.created_at.isoformat(),
             "completed_at": e.completed_at.isoformat() if e.completed_at else None,
+            # The Releases row's manifest viewer, its model-card line and the latest smoke test read it.
+            "manifest": e.manifest if isinstance(e.manifest, dict) else None,
         }
         for e in exports
     ]

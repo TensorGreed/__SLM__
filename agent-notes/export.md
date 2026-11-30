@@ -194,3 +194,40 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   A baseline run (`config.is_baseline`, a base-model eval that trains nothing) is refused the same way when its output
   dir holds no weights (`metadata.reason = "baseline_experiment"`; 7h follow-up, gap G2). Before, Ship hid it behind
   "Show all runs" but the API created the export and it failed only at `/run` ("No model artifacts found").
+- **Exports serve like the scored model (slice 4A, 2026-11-30)** — `serve.py` for HF / Docker / ONNX / GGUF shares
+  `_SERVE_PROMPT_FORMAT` (`format_prompt`: `chat_messages` -> `tokenizer.apply_chat_template(add_generation_prompt=True)`
+  when the tokenizer has a template, else `plain_prompt` = eval's fallbacks: `system\n\nprompt` /
+  `role: content` lines + `assistant: `); GGUF uses `llm.create_chat_completion` when the file's metadata has
+  `tokenizer.chat_template`, else the raw completion. The default (`APPLY_CHAT_TEMPLATE`, env `CHAT_TEMPLATE=off`
+  overrides, request `raw: true`) comes from `export_service.serve_chat_template_default` = eval's rule
+  (`build_eval_context` + `handler_wraps_own_prompt`: a handler that builds its own prompt -> off; unreadable -> on).
+  HF / ONNX default temperature 0 (greedy; HF was 0.7). Every script binds `HOST` (default 127.0.0.1) / `PORT`
+  (8080); every generated Dockerfile has `ENV HOST=0.0.0.0`. `manifest.serving` + a `Serving:` release-notes line
+  (`serving_release_note`). Tests: `tests/test_export_serves_like_scored.py` (scripts exec'd with fake tokenizer /
+  llama objects; nothing loads a model).
+- **Opt-in Ollama smoke test (slice 4A)** — `services/ollama_smoke_service.py` (`run_ollama_smoke_test`, httpx
+  async, injectable `transport`): `GET /api/version` -> blob `HEAD`/`POST /api/blobs/sha256:<d>` -> `POST /api/create`
+  {model, files, template, system, parameters from `parse_modelfile(Modelfile)`} -> `POST /api/generate` (num_predict
+  capped at 128) -> `DELETE /api/delete` (always once created). Host = `configured_ollama_host()` (env `OLLAMA_HOST`,
+  the synth backend's default, scheme added). Never raises for Ollama trouble: `{ok, stage, message, ...}`.
+  `export_service.run_export_smoke_test` (GGUF + COMPLETED only, else `SmokeTestUnsupported` -> 400) stores the result
+  as `manifest.smoke_test`; route `POST /export/{id}/smoke-test`. UI: `components/export/ExportSmokeTest.tsx` in a
+  completed GGUF Releases row (`export-smoke-test-<id>`, result `export-smoke-result-<id>`). The suite's
+  `ollama --version` check is labelled as a CLI check only; vLLM / TGI "smoke" checks are likewise install checks
+  (unchanged). Tests mock Ollama (`httpx.MockTransport`) -- never a real :11434.
+- **Export list carries the manifest (slice 4A)** — `GET /export/list` now returns `manifest`, `export_format` and
+  `experiment_id`: the Releases manifest viewer, `modelCardLine` and the Publish row read them (before, the list had
+  no manifest, so the card line always said "No model card" and the viewer "No manifest generated yet").
+- **Generic model card (slice 4A, S10-e)** — `services/model_card_service.py`: HF / Docker exports with no span or
+  reader card write `model/README.md` (`build_generic_model_card`, pure) from `eval_summary_service.build_eval_summary`
+  (`evaluation_from_summary`: headline + paired `evidence` CI / verdict, copied not derived; only when the summary is
+  for this run). Education-only / no-expert-advice warning before `## Model`, brewslm.com links, prompt format
+  follows `serving.chat_template`, `pipeline_tag` text-classification only when the saved config's architecture is
+  `*ForSequenceClassification`. `manifest.model_card` {kind: generic, evaluated, split, metric, verdict, rows,
+  eval_result_id}; `exportModelCard.ts` names it.
+- **Release-notes licences + rows (slice 4A, X)** — `provenance_service.export_provenance`: licence = source's, else
+  its documents' `license_info` (`licence_source: documents`), else the counts manifest's recorded `licence`
+  (`recorded`); counts entries whose source id no longer exists are listed (`current: false`). New keys
+  `per_source_counts`, `unattributed`, `split_totals` (+ `split_totals_from`; from the counts + unattributed, else
+  the prepared manifest's `splits`). `release_notes_section`: "licence not recorded" (was "unknown"), "rows not
+  recorded per source" instead of 0/0/0, "Rows in the splits" + "Rows not traced to a source" lines.

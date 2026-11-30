@@ -851,16 +851,54 @@ async def enrich_document_responses(db: AsyncSession, project_id: int, responses
 # ── export ──────────────────────────────────────────────────────────────
 
 
+def _read_prepared_splits(project_id: int) -> dict[str, int] | None:
+    """The prepared manifest's ``splits`` row counts (train / val / test), or None."""
+    path = settings.DATA_DIR / "projects" / str(project_id) / "prepared" / "manifest.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    splits = manifest.get("splits") if isinstance(manifest, dict) else None
+    if not isinstance(splits, dict):
+        return None
+    out: dict[str, int] = {}
+    for key in ("train", "val", "test"):
+        try:
+            out[key] = int(splits.get(key) or 0)
+        except (TypeError, ValueError):
+            out[key] = 0
+    return out
+
+
+def _licence_from_documents(docs: list[RawDocument]) -> str | None:
+    """The licence(s) the source's documents carry (``license_info``), "; "-joined when they differ."""
+    seen: list[str] = []
+    for doc in docs:
+        value = normalize_licence(getattr(doc, "license_info", None))
+        if value and value not in seen:
+            seen.append(value)
+    return "; ".join(seen) if seen else None
+
+
 async def export_provenance(db: AsyncSession, project_id: int, experiment_id: int | None) -> dict[str, Any]:
     """The ``provenance`` block of an export manifest: every source with the
     rows it put in train / val / test, rows per licence, and licence warnings.
     Counts come from the training manifest captured for the experiment when
     it has them (what the run trained on), else the current prepared manifest;
-    ``counts_from`` says which."""
+    ``counts_from`` says which.
+
+    Licence per source: the source's own (``licence_source: "source"``), else what its documents carry
+    (``"documents"``), else what the counts' manifest recorded for it (``"recorded"``); None only when
+    nothing anywhere recorded one. A source the counts name that no longer exists (re-imported under a new
+    id) is still listed from the recorded entry (``current: false``), so its rows are not lost.
+    ``split_totals`` = rows per split (per-source counts + rows not traced to a source, else the prepared
+    manifest's ``splits``); ``per_source_counts`` False when no per-source counts were recorded (the
+    release notes then say so instead of printing 0 / 0 / 0)."""
     from app.models.training_manifest import TrainingManifest
 
     counts: dict[str, Any] | None = None
     counts_from: str | None = None
+    unattributed: dict[str, Any] = {}
     if experiment_id is not None:
         row = (
             await db.execute(select(TrainingManifest).where(TrainingManifest.experiment_id == experiment_id))
@@ -868,51 +906,135 @@ async def export_provenance(db: AsyncSession, project_id: int, experiment_id: in
         recorded = (row.data_provenance if row is not None else None) or {}
         if isinstance(recorded.get("by_source"), dict) and recorded["by_source"]:
             counts, counts_from = recorded["by_source"], "training_manifest"
+            unattributed = recorded.get("unattributed") if isinstance(recorded.get("unattributed"), dict) else {}
     if counts is None:
         current = read_prepared_provenance(project_id)
         if current and isinstance(current.get("by_source"), dict):
             counts, counts_from = current["by_source"], "current_prepared_manifest"
+            unattributed = current.get("unattributed") if isinstance(current.get("unattributed"), dict) else {}
 
     sources = await _project_sources(db, project_id)
+    docs_by_source: dict[int, list[RawDocument]] = {}
+    for doc in await _project_documents(db, project_id):
+        if doc.data_source_id is not None:
+            docs_by_source.setdefault(int(doc.data_source_id), []).append(doc)
+
+    def _int(value: Any) -> int:
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
     out: list[dict[str, Any]] = []
     licences: dict[str, int] = {}
     warnings: list[dict[str, Any]] = []
+
+    def _add(entry: dict[str, Any], feeds: bool, licence: str | None, source_id: Any, title: Any) -> None:
+        out.append(entry)
+        if feeds:
+            trains = entry["train"] + entry["val"]
+            key = licence or FLAG_UNKNOWN
+            licences[key] = licences.get(key, 0) + trains
+            for flag in licence_flags(licence):
+                warnings.append(_warning(source_id, {"title": title, "licence": licence}, flag))
+
+    known_ids = set()
     for s in sources:
+        known_ids.add(str(s.id))
         c = (counts or {}).get(str(s.id)) or {}
+        licence, licence_source = s.licence, ("source" if s.licence else None)
+        if not licence:
+            licence = _licence_from_documents(docs_by_source.get(int(s.id), []))
+            licence_source = "documents" if licence else None
+        if not licence and isinstance(c, dict) and normalize_licence(c.get("licence")):
+            licence, licence_source = normalize_licence(c.get("licence")), "recorded"
         entry = {
             "id": int(s.id), "kind": s.source_kind, "title": s.title, "locator": s.locator, "ref": s.source_ref,
-            "licence": s.licence, "licence_verified": bool(s.licence_verified), "usage": effective_usage(s),
+            "licence": licence, "licence_source": licence_source,
+            "licence_verified": bool(s.licence_verified), "usage": effective_usage(s),
             "retrieved_at": s.retrieved_at.isoformat() if s.retrieved_at else None,
-            "train": int(c.get("train", 0)), "val": int(c.get("val", 0)), "test": int(c.get("test", 0)),
-            "excluded": int(c.get("excluded", 0)),
+            "train": _int(c.get("train")), "val": _int(c.get("val")), "test": _int(c.get("test")),
+            "excluded": _int(c.get("excluded")),
         }
-        out.append(entry)
         trains = entry["train"] + entry["val"]
         # With counts, only sources that fed the model; without, every source that could.
         feeds = trains > 0 if counts is not None else effective_usage(s) in (USAGE_ANY, "train")
-        if feeds:
-            key = s.licence or FLAG_UNKNOWN
-            licences[key] = licences.get(key, 0) + trains
-            for flag in licence_flags(s.licence):
-                warnings.append(_warning(s.id, {"title": s.title, "licence": s.licence}, flag))
-    return {"counts_from": counts_from, "sources": out, "licences": licences, "warnings": warnings}
+        _add(entry, feeds, licence, s.id, s.title)
+    for sid, c in (counts or {}).items():
+        if str(sid) in known_ids or not isinstance(c, dict):
+            continue
+        licence = normalize_licence(c.get("licence"))
+        entry = {
+            "id": int(sid) if str(sid).isdigit() else sid, "kind": c.get("kind"),
+            "title": c.get("title") or f"source {sid}", "locator": None, "ref": None,
+            "licence": licence, "licence_source": "recorded" if licence else None,
+            "licence_verified": False, "usage": c.get("usage") or USAGE_ANY, "retrieved_at": None,
+            "train": _int(c.get("train")), "val": _int(c.get("val")), "test": _int(c.get("test")),
+            "excluded": _int(c.get("excluded")), "current": False,
+        }
+        _add(entry, entry["train"] + entry["val"] > 0, licence, sid, entry["title"])
+
+    split_totals: dict[str, int] | None = None
+    split_totals_from: str | None = None
+    if counts is not None:
+        split_totals = {
+            k: sum(e[k] for e in out) + _int(unattributed.get(k)) for k in ("train", "val", "test")
+        }
+        split_totals_from = counts_from
+    else:
+        split_totals = _read_prepared_splits(project_id)
+        split_totals_from = "prepared_splits" if split_totals is not None else None
+    return {
+        "counts_from": counts_from, "sources": out, "licences": licences, "warnings": warnings,
+        "per_source_counts": counts is not None,
+        "unattributed": {k: _int(unattributed.get(k)) for k in ("train", "val", "test")},
+        "split_totals": split_totals, "split_totals_from": split_totals_from,
+    }
 
 
 def release_notes_section(provenance: dict[str, Any]) -> str:
-    """"Data sources & licences" for RELEASE_NOTES.md ("" for no sources)."""
+    """"Data sources & licences" for RELEASE_NOTES.md ("" for no sources). A licence nothing recorded reads
+    "not recorded"; without per-source counts the rows read "not recorded per source" (never 0 / 0 / 0)."""
     sources = provenance.get("sources") or []
     if not sources:
         return ""
+    per_source = provenance.get("per_source_counts", True) is not False
     lines = ["", "## Data sources & licences", ""]
+    totals = provenance.get("split_totals")
+    if isinstance(totals, dict):
+        origin = {
+            "training_manifest": "what the run trained on",
+            "current_prepared_manifest": "the current prepared splits",
+            "prepared_splits": "the current prepared splits",
+        }.get(str(provenance.get("split_totals_from")), "")
+        lines.append(
+            f"- Rows in the splits: train {totals.get('train', 0)} / val {totals.get('val', 0)} / "
+            f"test {totals.get('test', 0)}" + (f" ({origin})" if origin else "")
+        )
     for s in sources:
         where = s.get("locator") or ""
         if s.get("ref"):
             where = f"{where} @ {str(s['ref'])[:12]}"
         verified = "verified" if s.get("licence_verified") else "not verified"
-        lines.append(
-            f"- {s.get('title')} ({s.get('kind')}{', ' + where if where else ''}): "
-            f"licence {s.get('licence') or 'unknown'} ({verified}); usage {s.get('usage')}; "
+        licence = s.get("licence") or "not recorded"
+        if s.get("licence") and s.get("licence_source") == "documents":
+            licence += ", from its documents"
+        elif s.get("licence") and s.get("licence_source") == "recorded":
+            licence += ", as recorded when the splits were prepared"
+        rows = (
             f"rows train {s.get('train', 0)} / val {s.get('val', 0)} / test {s.get('test', 0)}"
+            if per_source else "rows not recorded per source"
+        )
+        gone = " (no longer in the project)" if s.get("current") is False else ""
+        lines.append(
+            f"- {s.get('title')}{gone} ({s.get('kind')}{', ' + where if where else ''}): "
+            f"licence {licence} ({verified}); usage {s.get('usage')}; {rows}"
+        )
+    unattributed = provenance.get("unattributed") or {}
+    if per_source and any(int(unattributed.get(k) or 0) for k in ("train", "val", "test")):
+        lines.append(
+            f"- Rows not traced to a source: train {unattributed.get('train', 0)} / "
+            f"val {unattributed.get('val', 0)} / test {unattributed.get('test', 0)}"
         )
     warnings = provenance.get("warnings") or []
     if warnings:

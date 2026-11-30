@@ -69,6 +69,30 @@ Builds the **deployable artifact bundle** for a target. The export job wraps wei
   format, or no saved template: no `TEMPLATE` line, and a comment in the `Modelfile` and a "Chat template" line in
   the release notes say Ollama will use the template in the GGUF metadata or its default for the base family.
   `manifest.decoding.template` records which (`written`, `family`, `source` or `reason`).
+- **Prompts formatted as evaluated:** every generated `serve.py` (Hugging Face, Docker, ONNX, GGUF) formats a
+  request the way held-out evaluation did: the turns go through the model's chat template
+  (`apply_chat_template(..., add_generation_prompt=True)`; for GGUF the template stored in the GGUF file, via
+  llama.cpp's chat completion) unless the task builds its own complete prompt (for example label
+  classification), in which case prompts are sent as written. A request takes `prompt`, an optional `system`
+  message, or a whole `messages` dialogue; `"raw": true` (or `CHAT_TEMPLATE=off` for the server) sends the prompt
+  exactly as written. The response says which was used (`prompt_format`). Decoding defaults to greedy, as
+  evaluated. `manifest.serving` records the default and why, and a "Serving" line in `RELEASE_NOTES.md` says how
+  to run it.
+- **Where serve.py listens:** `HOST` (default `127.0.0.1`, this machine only) and `PORT` (default `8080`). The
+  generated `Dockerfile` sets `ENV HOST=0.0.0.0`, so `docker run -p 8080:8080 ...` keeps working.
+- **Model card for any task:** a Hugging Face / Docker export that is not a span tagger or a passage reader gets a
+  generic `model/README.md`: front matter (base model, `pipeline_tag`, tags), an education-only / no-expert-advice
+  warning at the top, the base model and task, the held-out comparison with the base model when one is recorded
+  (split, paired rows, metric, both scores, the change and its 95% interval, the verdict), the prompt format and
+  decoding, limitations, and a link back to BrewSLM. Without a recorded comparison the card says so and makes no
+  score claim. `manifest.model_card` = `{kind: "generic", evaluated, split, metric, verdict, rows,
+  eval_result_id}`; the Publish row names it.
+- **Licences and rows in the release notes:** each source's licence is its own, else the licence its documents
+  carry ("from its documents"), else the one recorded when the splits were prepared; "not recorded" only when none
+  of those has one. A source the prepared splits name that was since re-imported under a new id is still listed
+  ("no longer in the project") with its rows. A "Rows in the splits" line gives train / val / test totals; when
+  the prepared splits recorded no per-source counts, each source says "rows not recorded per source" instead of
+  0 / 0 / 0, and rows not traced to any source get their own line.
 
 ### Target → output bundle layout
 
@@ -92,7 +116,18 @@ Click **Run Export**. Artifact lands under `DATA_DIR/exports/project-{id}/export
 **Advanced** (collapsed; `?open=ship-export-advanced`, ⌘K "Export: advanced") holds the rest, and what it holds is sent even while it is closed:
 
 - **Deployment Targets** — the targets compatible with the format; the recommended ones are selected (**Use Recommended** resets them).
-- **Run local smoke tests for selected runner targets** — on by default.
+- **Run local smoke tests for selected runner targets** — on by default. These check that the runtime is
+  installed (vLLM importable, the TGI launcher or Docker present, `ollama --version`); they do not load the model.
+
+**Smoke test (GGUF, opt-in):** expand a completed GGUF export in the Releases list and click **Run smoke test**
+(optionally type a prompt). BrewSLM loads the package into the Ollama it is configured with (`OLLAMA_HOST`,
+default `http://localhost:11434`) as a temporary model built from the export's `Modelfile` (the GGUF is uploaded
+as a blob, skipped when Ollama already has it), asks the one prompt, checks the answer is not empty, and removes
+the temporary model. The row shows pass / fail, the prompt, an answer excerpt and the timings (load, answer,
+total); the latest result is kept on the export's manifest as `smoke_test`. Nothing runs on its own. When no
+Ollama answers at that host the result says so ("No Ollama reachable at ..."). API: `POST
+/api/projects/{id}/export/{export_id}/smoke-test` with `{"prompt": null}` → `{ok, stage, host, model, prompt,
+answer_excerpt, timings, deleted, message}`; 400 for a non-GGUF or unfinished export.
 - **Deploy / SDK Plan Target** — the target the **Deploy / SDK Plan** buttons in the exports list plan for.
 - **Optimize for Target** and **Run Benchmark Matrix**, with their results (see *Optimize* below).
 
@@ -175,7 +210,7 @@ API: `GET /api/projects/{id}/seed-groups/{leader_id}/pick` (add `?metric=span_f1
 
 A completed Hugging Face-format export can be pushed to the Hub as a model repo. Open **Ship** → **Publish**: there is one row per completed Hugging Face export. Fill in the repo as `owner/model-name` (tick *private* to keep it unlisted), then **Publish to Hugging Face**. What goes up:
 
-- the export's `model/` folder as the repo root: weights, tokenizer, `README.md` (the model card the export wrote, with `license: mit` and `language: en` added to its front matter when the card has neither), and for a span tagger `thresholds.json` + `label_space.json`;
+- the export's `model/` folder as the repo root: weights, tokenizer, `README.md` (the model card the export wrote: a span-tagger, passage-reader or generic card, with `license: mit` and `language: en` added to its front matter when the card has neither), and for a span tagger `thresholds.json` + `label_space.json`;
 - `brewslm/manifest.json` and `brewslm/RELEASE_NOTES.md`, so the run id, seed selection and every transform travel with the model. Both are uploaded with local paths made relative, so an older export's absolute paths (which name your home directory) never reach the Hub.
 
 The server's token is used (`HF_TOKEN`, or the `huggingface-cli login` cache); the request may carry one instead, and it is never stored. The publication is recorded on the export's manifest as `hub_publish` (repo id, URL, commit, time) and the row shows the repo link and commit afterwards; publishing again to the same repo makes a new commit.

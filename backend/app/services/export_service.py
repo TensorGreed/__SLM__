@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import sys
+import uuid
 from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -951,8 +952,11 @@ async def run_export(
         from app.services.seed_selection_service import selection_for_experiment
 
         seed_selection = await selection_for_experiment(db, experiment)
+        # How serve.py (and the model card) format prompts: the way held-out eval formatted them.
+        serve_chat = serve_chat_template_default(project_id, experiment)
         span_package = None
         reader_package = None
+        generic_card = None
         if export.export_format not in COMPRESSED_EXPORT_FORMATS:
             from app.services.span_model_package_service import package_token_classifier
 
@@ -984,7 +988,24 @@ async def run_export(
                     merged=model_source == "merged_lora",
                     seed_selection=seed_selection,
                 )
-                card_path = model_dir / reader_package["model_card"] if reader_package else None
+                if reader_package is None:
+                    # Any other task: a generic card (base model, task, held-out verdict, decoding, limits).
+                    from app.services.model_card_service import package_generic_model_card
+
+                    generic_card = await package_generic_model_card(
+                        db,
+                        project_id=project_id,
+                        experiment=experiment,
+                        model_dir=model_dir,
+                        project_name=project.name if project else None,
+                        merged=model_source == "merged_lora",
+                        chat_template=bool(serve_chat["apply"]),
+                        greedy_decoding=decoding_note is not None,
+                        seed_selection=seed_selection,
+                        platform_version=settings.APP_VERSION,
+                    )
+                card_name = (reader_package or generic_card or {}).get("model_card")
+                card_path = model_dir / card_name if card_name else None
                 if card_path is not None and card_path.resolve() not in {p.resolve() for p in copied_model_files}:
                     copied_model_files.append(card_path)
         for copied in copied_model_files:
@@ -1021,11 +1042,12 @@ async def run_export(
             f.write(dockerfile_content)
         artifacts.append(_artifact_manifest_entry(dockerfile_path, run_dir))
 
-        # Generate inference script template
+        # Generate inference script template: prompts formatted the way held-out eval formatted them.
         inference_script = _generate_inference_script(
             export.export_format,
             gguf_name=gguf_file.relative_to(model_dir).as_posix() if gguf_file is not None else None,
             gguf_params=gguf_params,
+            chat_template=bool(serve_chat["apply"]),
         )
         serve_path = run_dir / "serve.py"
         with open(serve_path, "w", encoding="utf-8") as f:
@@ -1076,6 +1098,15 @@ async def run_export(
                     if reader_package else ""
                 )
                 + (
+                    "- Model card: README.md ("
+                    + (
+                        f"{generic_card['split']} split, {generic_card['metric']}, verdict {generic_card['verdict'] or 'none'}"
+                        if generic_card["evaluated"] else "no held-out comparison recorded; no score claim"
+                    )
+                    + ")\n"
+                    if generic_card else ""
+                )
+                + (
                     "- Decoding: generation_config.json set to greedy with no repetition penalty, "
                     "top-k or top-p (as evaluated); replaced from the base model: "
                     + (", ".join(f"{k}={v}" for k, v in decoding_note["replaced"].items()) or "nothing")
@@ -1108,6 +1139,7 @@ async def run_export(
                     if auto_conversion and auto_conversion.get("ok") else ""
                 )
                 + (f"- Seed selection: {seed_selection['text']}\n" if seed_selection else "")
+                + serving_release_note(export.export_format, serve_chat)
                 + provenance_service.release_notes_section(data_provenance)
             ),
             encoding="utf-8",
@@ -1125,7 +1157,14 @@ async def run_export(
             "stale_artifacts_moved": stale_compressed,
             "span_package": span_package,
             "reader_package": reader_package,
+            "model_card": generic_card,
             "seed_selection": seed_selection,
+            "serving": {
+                "chat_template": bool(serve_chat["apply"]),
+                "chat_template_reason": serve_chat["reason"],
+                "host_default": "127.0.0.1",
+                "docker_host": "0.0.0.0",
+            },
             "provenance": data_provenance,
             "run_id": run_id,
             "export_id": export.id,
@@ -1332,6 +1371,44 @@ async def validate_export_deployment(
     await db.flush()
     await db.refresh(export)
     return report
+
+
+class SmokeTestUnsupported(ValueError):
+    """The export is not something the Ollama smoke test can run (not GGUF / not completed)."""
+
+
+async def run_export_smoke_test(
+    db: AsyncSession, project_id: int, export_id: int, *, prompt: str | None = None, transport: Any = None,
+) -> dict[str, Any]:
+    """Opt-in Ollama smoke test of a completed GGUF export (``ollama_smoke_service``): a temporary model
+    from the package's Modelfile, one prompt, a non-empty answer, the model removed. The result is kept on
+    the export manifest as ``smoke_test`` (the latest run). ValueError: export not found."""
+    from app.services.ollama_smoke_service import run_ollama_smoke_test
+
+    export = (
+        await db.execute(select(Export).where(Export.id == export_id, Export.project_id == project_id))
+    ).scalar_one_or_none()
+    if not export:
+        raise ValueError(f"Export {export_id} not found in project {project_id}")
+    if export.export_format != ExportFormat.GGUF:
+        raise SmokeTestUnsupported(
+            f"The smoke test runs a GGUF export through Ollama; export {export_id} is "
+            f"{export.export_format.value}."
+        )
+    if export.status != ExportStatus.COMPLETED:
+        raise SmokeTestUnsupported(f"Export {export_id} is {export.status.value}; smoke-test a completed export.")
+    run_dir = _resolve_export_run_dir_from_export(export)
+    if run_dir is None:
+        raise SmokeTestUnsupported("Export run directory not found. Run the export again.")
+    result = await run_ollama_smoke_test(
+        run_dir, prompt=prompt, model_name=f"brewslm-smoke-e{export_id}-{uuid.uuid4().hex[:8]}", transport=transport,
+    )
+    result["export_id"] = export_id
+    manifest = dict(export.manifest) if isinstance(export.manifest, dict) else {}
+    manifest["smoke_test"] = portable_paths(result, run_dir)
+    export.manifest = manifest
+    await db.flush()
+    return result
 
 
 async def build_export_deploy_plan(
@@ -1545,6 +1622,8 @@ def _generate_dockerfile(export_format: ExportFormat) -> str:
 WORKDIR /app
 RUN pip install llama-cpp-python fastapi uvicorn
 COPY . .
+# serve.py binds HOST (default 127.0.0.1); inside a container it must listen on every interface.
+ENV HOST=0.0.0.0
 EXPOSE 8080
 CMD ["python", "serve.py"]
 """
@@ -1553,6 +1632,8 @@ CMD ["python", "serve.py"]
 WORKDIR /app
 RUN pip install "optimum[onnxruntime]" transformers fastapi uvicorn
 COPY . .
+# serve.py binds HOST (default 127.0.0.1); inside a container it must listen on every interface.
+ENV HOST=0.0.0.0
 EXPOSE 8080
 CMD ["python", "serve.py"]
 """
@@ -1561,6 +1642,8 @@ CMD ["python", "serve.py"]
 WORKDIR /app
 RUN pip install torch transformers accelerate fastapi uvicorn
 COPY . .
+# serve.py binds HOST (default 127.0.0.1); inside a container it must listen on every interface.
+ENV HOST=0.0.0.0
 EXPOSE 8080
 CMD ["python", "serve.py"]
 """
@@ -1570,6 +1653,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY . .
+# serve.py binds HOST (default 127.0.0.1); inside a container it must listen on every interface.
+ENV HOST=0.0.0.0
 EXPOSE 8080
 CMD ["python", "serve.py"]
 """
@@ -1789,13 +1874,140 @@ def write_gguf_decoding(
     return block
 
 
+_SERVE_PROMPT_FORMAT = '''# Prompt format: the same as BrewSLM's held-out evaluation. A request's turns go through the
+# tokenizer's chat template (add_generation_prompt) when the model has one; else the raw prompt
+# (a system message ahead of it, or "role: content" lines + "assistant: " for a dialogue).
+# CHAT_TEMPLATE=off (or "raw": true on a request) sends the prompt exactly as written.
+APPLY_CHAT_TEMPLATE = os.getenv("CHAT_TEMPLATE", "__CHAT_DEFAULT__").strip().lower() not in {"off", "0", "false", "no", "raw"}
+
+
+class InferenceRequest(BaseModel):
+    prompt: str = ""
+    system: str | None = None
+    messages: list[dict] | None = None
+    raw: bool = False
+    max_tokens: int = __DEFAULT_MAX_TOKENS__
+    temperature: float = __DEFAULT_TEMPERATURE__
+
+
+def chat_messages(req) -> list[dict]:
+    if req.messages:
+        msgs = [{"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")} for m in req.messages]
+    else:
+        msgs = [{"role": "user", "content": req.prompt}]
+    if req.system and not any(m["role"] == "system" for m in msgs):
+        msgs.insert(0, {"role": "system", "content": req.system})
+    return msgs
+
+
+def plain_prompt(req, messages) -> str:
+    if req.messages:
+        return "".join(f"{m['role']}: {m['content']}\\n" for m in messages) + "assistant: "
+    if req.system:
+        return f"{req.system}\\n\\n{req.prompt}"
+    return req.prompt
+
+
+def format_prompt(req, tok) -> tuple[str, str]:
+    """(text the model is given, "chat_template" | "raw")."""
+    messages = chat_messages(req)
+    if APPLY_CHAT_TEMPLATE and not req.raw and getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template"):
+        try:
+            text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            if isinstance(text, str) and text.strip():
+                return text, "chat_template"
+        except Exception:
+            pass
+    return plain_prompt(req, messages), "raw"
+'''
+
+
+def _serve_prompt_format(*, chat_template: bool, max_tokens: str, temperature: str) -> str:
+    return (
+        _SERVE_PROMPT_FORMAT.replace("__CHAT_DEFAULT__", "on" if chat_template else "off")
+        .replace("__DEFAULT_MAX_TOKENS__", max_tokens)
+        .replace("__DEFAULT_TEMPERATURE__", temperature)
+    )
+
+
+def serving_release_note(export_format: ExportFormat, serve_chat: dict[str, Any]) -> str:
+    """RELEASE_NOTES "Serving" lines: how serve.py formats prompts and where it listens."""
+    if export_format not in {ExportFormat.HUGGINGFACE, ExportFormat.DOCKER, ExportFormat.ONNX, ExportFormat.GGUF}:
+        return (
+            "- Serving: serve.py is a stub for this format (integrate your runtime); it listens on HOST "
+            "(default 127.0.0.1) and PORT (default 8080).\n"
+        )
+    fmt = (
+        "wraps each request in the model's chat template, as evaluated"
+        + (" (the GGUF file's own template)" if export_format == ExportFormat.GGUF else "")
+        if serve_chat.get("apply")
+        else f"sends prompts as written ({serve_chat.get('reason')})"
+    )
+    return (
+        f"- Serving: `python serve.py` {fmt}; CHAT_TEMPLATE=off sends raw prompts. It listens on HOST "
+        "(default 127.0.0.1, this machine only) and PORT (default 8080); the Dockerfile sets HOST=0.0.0.0 so "
+        "the container is reachable. Greedy decoding by default, as evaluated.\n"
+    )
+
+
+def serve_chat_template_default(project_id: int, experiment: Any) -> dict[str, Any]:
+    """Whether the package's serve.py wraps prompts in the chat template by default -- the rule held-out
+    evaluation uses (``evaluation_service``): yes, unless the task's handler builds its own complete prompt
+    (``handler_wraps_own_prompt``, e.g. label classification). ``{apply, reason}``; unreadable -> apply
+    (eval's default)."""
+    try:
+        from app.services.eval_task_handler_service import build_eval_context, handler_wraps_own_prompt
+
+        cfg = experiment.config if isinstance(getattr(experiment, "config", None), dict) else {}
+        ctx, handler = build_eval_context(
+            project_id=project_id, experiment_id=int(getattr(experiment, "id", 0) or 0), eval_type="export",
+            dataset_name="test", experiment_task_type=str(cfg.get("task_type") or "").strip() or None,
+        )
+        if handler_wraps_own_prompt(handler, getattr(ctx, "manifest", None)):
+            return {"apply": False, "reason": f"the {handler.profile_id} task builds its own prompt (evaluated without a chat template)"}
+        return {"apply": True, "reason": "evaluated through the tokenizer's chat template"}
+    except Exception as exc:  # noqa: BLE001 - never fail an export over this
+        return {"apply": True, "reason": f"task not readable ({exc}); chat template on, as evaluation defaults"}
+
+
 def _generate_inference_script(
     export_format: ExportFormat, gguf_name: str | None = None, gguf_params: dict[str, Any] | None = None,
+    *, chat_template: bool = True,
 ) -> str:
     """Generate an inference server script tailored to export format. ``gguf_name``: the packaged GGUF
-    file under ``model/`` (the server's default path)."""
+    file under ``model/`` (the server's default path). ``chat_template``: whether requests are wrapped in
+    the model's chat template by default (``serve_chat_template_default``; ``CHAT_TEMPLATE`` env overrides).
+    Every script binds ``HOST`` (default 127.0.0.1) and ``PORT`` (default 8080); the Dockerfile sets
+    ``HOST=0.0.0.0``."""
     if export_format in {ExportFormat.HUGGINGFACE, ExportFormat.DOCKER}:
-        return '''"""Auto-generated inference server for exported SLM model."""
+        return _HF_SERVE_SCRIPT.replace(
+            "__PROMPT_FORMAT__", _serve_prompt_format(chat_template=chat_template, max_tokens="256", temperature="0.0"),
+        )
+
+    if export_format == ExportFormat.GGUF:
+        from app.services.decoding_settings import GGUF_EXPORT_PARAMS
+
+        params = {**GGUF_EXPORT_PARAMS, **(gguf_params or {})}
+        values = {
+            "__PROMPT_FORMAT__": _serve_prompt_format(
+                chat_template=chat_template, max_tokens="__MAX_TOKENS__", temperature="__TEMPERATURE__",
+            ),
+            "__GGUF_PATH__": json.dumps(f"./model/{gguf_name or 'model.gguf'}"),
+            "__TEMPERATURE__": repr(float(params.get("temperature") or 0.0)),
+            "__REPEAT_PENALTY__": repr(float(params.get("repeat_penalty", 1.0))),
+            "__TOP_K__": repr(int(params.get("top_k", 0))),
+            "__TOP_P__": repr(float(params.get("top_p", 1.0))),
+            "__MIN_P__": repr(float(params.get("min_p", 0.0))),
+            "__MAX_TOKENS__": repr(int(params.get("num_predict") or 256)),
+        }
+        script = _GGUF_SERVE_SCRIPT
+        for key, value in values.items():
+            script = script.replace(key, value)
+        return script
+    return _generate_other_inference_script(export_format, chat_template=chat_template)
+
+
+_HF_SERVE_SCRIPT = '''"""Auto-generated inference server for exported SLM model."""
 import json
 import os
 
@@ -1810,15 +2022,12 @@ tokenizer = None
 load_error = None
 
 
-class InferenceRequest(BaseModel):
-    prompt: str
-    max_tokens: int = 256
-    temperature: float = 0.7
-
+__PROMPT_FORMAT__
 
 class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
+    prompt_format: str = "raw"
 
 
 @app.on_event("startup")
@@ -1847,7 +2056,8 @@ async def generate(req: InferenceRequest):
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
     import torch
 
-    inputs = tokenizer(req.prompt, return_tensors="pt")
+    text_in, prompt_format = format_prompt(req, tokenizer)
+    inputs = tokenizer(text_in, return_tensors="pt")
     if torch.cuda.is_available():
         inputs = {k: v.to("cuda") for k, v in inputs.items()}
     with torch.no_grad():
@@ -1864,7 +2074,7 @@ async def generate(req: InferenceRequest):
     prompt_tokens = inputs["input_ids"].shape[-1]
     generated_tokens = output_ids[0][prompt_tokens:]
     text = tokenizer.decode(generated_tokens, skip_special_tokens=True)
-    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]))
+    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format)
 
 
 @app.get("/health")
@@ -1874,6 +2084,7 @@ async def health():
     return {
         "status": "ok" if model is not None else "degraded",
         "format": "huggingface",
+        "chat_template": APPLY_CHAT_TEMPLATE,
         "model_path": MODEL_PATH,
         "load_error": load_error,
         "manifest": manifest,
@@ -1881,27 +2092,8 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")))
 '''
-
-    if export_format == ExportFormat.GGUF:
-        from app.services.decoding_settings import GGUF_EXPORT_PARAMS
-
-        params = {**GGUF_EXPORT_PARAMS, **(gguf_params or {})}
-        values = {
-            "__GGUF_PATH__": json.dumps(f"./model/{gguf_name or 'model.gguf'}"),
-            "__TEMPERATURE__": repr(float(params.get("temperature") or 0.0)),
-            "__REPEAT_PENALTY__": repr(float(params.get("repeat_penalty", 1.0))),
-            "__TOP_K__": repr(int(params.get("top_k", 0))),
-            "__TOP_P__": repr(float(params.get("top_p", 1.0))),
-            "__MIN_P__": repr(float(params.get("min_p", 0.0))),
-            "__MAX_TOKENS__": repr(int(params.get("num_predict") or 256)),
-        }
-        script = _GGUF_SERVE_SCRIPT
-        for key, value in values.items():
-            script = script.replace(key, value)
-        return script
-    return _generate_other_inference_script(export_format)
 
 
 _GGUF_SERVE_SCRIPT = '''"""Auto-generated GGUF inference server (greedy decoding by default, as evaluated)."""
@@ -1919,15 +2111,19 @@ llm = None
 load_error = None
 
 
-class InferenceRequest(BaseModel):
-    prompt: str
-    max_tokens: int = __MAX_TOKENS__
-    temperature: float = __TEMPERATURE__
-
+__PROMPT_FORMAT__
 
 class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
+    prompt_format: str = "raw"
+
+
+def gguf_chat_template(model) -> str | None:
+    """The chat template the GGUF file carries (llama.cpp reads it from the file's metadata)."""
+    meta = getattr(model, "metadata", None) or {}
+    value = meta.get("tokenizer.chat_template") if isinstance(meta, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
 
 
 @app.on_event("startup")
@@ -1951,8 +2147,7 @@ async def startup():
 async def generate(req: InferenceRequest):
     if llm is None:
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
-    out = llm(
-        req.prompt,
+    sampling = dict(
         max_tokens=req.max_tokens,
         temperature=req.temperature,
         repeat_penalty=__REPEAT_PENALTY__,
@@ -1960,11 +2155,21 @@ async def generate(req: InferenceRequest):
         top_p=__TOP_P__,
         min_p=__MIN_P__,
     )
-    choice = out.get("choices", [{}])[0]
+    messages = chat_messages(req)
+    if APPLY_CHAT_TEMPLATE and not req.raw and gguf_chat_template(llm):
+        # The GGUF's own chat template renders the turns, as evaluation rendered them.
+        out = llm.create_chat_completion(messages=messages, **sampling)
+        choice = out.get("choices", [{}])[0]
+        text, prompt_format = (choice.get("message") or {}).get("content") or "", "chat_template"
+    else:
+        out = llm(plain_prompt(req, messages), **sampling)
+        choice = out.get("choices", [{}])[0]
+        text, prompt_format = choice.get("text", ""), "raw"
     usage = out.get("usage", {})
     return InferenceResponse(
-        text=choice.get("text", ""),
+        text=text,
         tokens_used=int(usage.get("total_tokens", 0)),
+        prompt_format=prompt_format,
     )
 
 
@@ -1975,6 +2180,7 @@ async def health():
     return {
         "status": "ok" if llm is not None else "degraded",
         "format": "gguf",
+        "chat_template": APPLY_CHAT_TEMPLATE,
         "model_path": MODEL_PATH,
         "load_error": load_error,
         "manifest": manifest,
@@ -1982,13 +2188,19 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")))
 '''
 
 
-def _generate_other_inference_script(export_format: ExportFormat) -> str:
+def _generate_other_inference_script(export_format: ExportFormat, *, chat_template: bool = True) -> str:
     if export_format == ExportFormat.ONNX:
-        return '''"""Auto-generated ONNX inference server."""
+        return _ONNX_SERVE_SCRIPT.replace(
+            "__PROMPT_FORMAT__", _serve_prompt_format(chat_template=chat_template, max_tokens="128", temperature="0.0"),
+        )
+    return _STUB_SERVE_SCRIPT
+
+
+_ONNX_SERVE_SCRIPT = '''"""Auto-generated ONNX inference server."""
 import json
 import os
 from pathlib import Path
@@ -2005,15 +2217,12 @@ load_error = None
 resolved_model_dir = MODEL_PATH
 
 
-class InferenceRequest(BaseModel):
-    prompt: str
-    max_tokens: int = 128
-    temperature: float = 0.0
-
+__PROMPT_FORMAT__
 
 class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
+    prompt_format: str = "raw"
 
 
 @app.on_event("startup")
@@ -2042,7 +2251,8 @@ async def startup():
 async def generate(req: InferenceRequest):
     if model is None or tokenizer is None:
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
-    inputs = tokenizer(req.prompt, return_tensors="pt")
+    text_in, prompt_format = format_prompt(req, tokenizer)
+    inputs = tokenizer(text_in, return_tensors="pt")
     output_ids = model.generate(
         **inputs,
         max_new_tokens=req.max_tokens,
@@ -2056,7 +2266,7 @@ async def generate(req: InferenceRequest):
     prompt_tokens = inputs["input_ids"].shape[-1]
     generated_tokens = output_ids[0][prompt_tokens:]
     text = tokenizer.decode(generated_tokens, skip_special_tokens=True)
-    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]))
+    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format)
 
 
 @app.get("/health")
@@ -2066,6 +2276,7 @@ async def health():
     return {
         "status": "ok" if model is not None else "degraded",
         "format": "onnx",
+        "chat_template": APPLY_CHAT_TEMPLATE,
         "model_path": MODEL_PATH,
         "resolved_model_dir": resolved_model_dir,
         "load_error": load_error,
@@ -2074,11 +2285,13 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")))
 '''
 
-    return '''"""Auto-generated inference server (manual runtime integration required)."""
+_STUB_SERVE_SCRIPT = '''"""Auto-generated inference server (manual runtime integration required)."""
 import json
+import os
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uvicorn
@@ -2113,7 +2326,7 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")))
 '''
 
 

@@ -256,13 +256,16 @@ class ReaderExportTests(unittest.TestCase):
             self.assertIn("README.md", {Path(a["path"]).name for a in manifest["artifacts"]})
             self.assertIn("Passage reader: README.md model card (test split", (run_dir / "RELEASE_NOTES.md").read_text())
 
-    def test_plain_causal_lm_export_has_no_card(self):
+    def test_plain_causal_lm_export_has_no_reader_card_but_the_generic_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             pid = _new_project()
             exp_id = _seed_run(pid, _reader_run_dir(Path(tmp)), {"task_type": "causal_lm"})
             _status, manifest, output_path = _export(pid, exp_id)
             self.assertIsNone(manifest["reader_package"])
-            self.assertFalse((Path(output_path) / manifest["run_dir"] / "model" / "README.md").exists())
+            # Slice 4A (S10-e): any other task gets the generic card, never the reader one.
+            self.assertEqual(manifest["model_card"]["kind"], "generic")
+            card = (Path(output_path) / manifest["run_dir"] / "model" / "README.md").read_text()
+            self.assertNotIn("passages", card.split("## Model")[0])
 
 
 # ── Filter / revise provenance ──────────────────────────────────────────

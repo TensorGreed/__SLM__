@@ -280,12 +280,14 @@ session-start guidance.
 - `backend/app/services/mcp_client.py` — Minimal in-house MCP client (JSON-RPC 2.0) for the tool catalog.
 - `backend/app/services/metric_vocabulary.py` — One metric vocabulary for every surface that names or formats an eval score (UI simplify phase 7k).
 - `backend/app/services/model_benchmark_service.py` — Real sampled benchmark sweep for model-selection onboarding.
+- `backend/app/services/model_card_service.py` — The model card (``model/README.md``) of a Hugging Face / Docker export that no specialised card covers
 - `backend/app/services/model_introspection_service.py` — Model introspection helpers for Hugging Face compatible model IDs.
 - `backend/app/services/model_selection_service.py` — Heuristic base-model recommendation service for the training wizard.
 - `backend/app/services/multi_option_scoring.py` — ``multi_option`` scoring: the model answers with a *menu* of alternative fixes -- N options, each
 - `backend/app/services/newbie_autopilot_service.py` — Newbie autopilot intent mapping for zero-knowledge training UX.
 - `backend/app/services/nl2pipeline_service.py` — Natural Language to Pipeline (Magic Create) service.
 - `backend/app/services/null_scoring.py` — Opt-in "null counts as absent" scoring for JSON answers (any task whose scorer compares JSON to gold).
+- `backend/app/services/ollama_smoke_service.py` — Opt-in smoke test of a GGUF export through Ollama: load the packaged model, ask it one prompt, check
 - `backend/app/services/openapi_tools.py` — Convert an OpenAPI 3.0 / 3.1 document into tool-catalog tools (no OpenAPI library).
 - `backend/app/services/output_schema_service.py` — Declared output schema for typed JSON-record extraction + typed scalar compare.
 - `backend/app/services/pack_generation_service.py` — Auto-generate a starter evaluation pack from blueprint + dataset + adapter.
@@ -803,6 +805,7 @@ session-start guidance.
 - `frontend/src/components/evaluation/UserProbeEditor.tsx` — Paste-YAML editor for the project's own checks: validate, save, delete.
 - `frontend/src/components/evaluation/VerdictCard.tsx` — VerdictCard — the top of Results › Verdict (UI simplification pass, phase 1): one card that
 - `frontend/src/components/export/ExportPanel.tsx` — Model export orchestrator supporting format conversion and deployment-target provisioning.
+- `frontend/src/components/export/ExportSmokeTest.tsx` — Opt-in smoke test of a completed GGUF export: the backend loads the package into the Ollama BrewSLM is
 - `frontend/src/components/export/GuidedJsonCard.tsx` — GuidedJsonCard — read-only "Structured output hint" on Ship > Package.
 - `frontend/src/components/extensions/ExtensionKindList.tsx` — ExtensionKindList — left column of the Extension Studio page
 - `frontend/src/components/extensions/ScaffoldForm.tsx` — ScaffoldForm — generate a contract-valid plugin scaffold from the
@@ -1049,6 +1052,7 @@ session-start guidance.
 - `backend/tests/test_experiment_output_dir_reuse.py` — T1 regression: a new run never adopts an output dir it did not write.
 - `backend/tests/test_experiment_scorecard_verdict.py` — Experiment scorecard verdict follows the gates, not the (advisory) project policy.
 - `backend/tests/test_export_scoping_and_merge.py` — Export correctness (Wave 1b).
+- `backend/tests/test_export_serves_like_scored.py` — Slice 4A: an export serves like the scored model.
 - `backend/tests/test_export_weightless_run.py` — Export refuses a run with nothing to package (simulated, or no saved weights): a clear 400.
 - `backend/tests/test_external_benchmarks.py` — External benchmarks (Epic G-B1): import a labelled set someone else made,
 - `backend/tests/test_external_checks.py` — Operator-registered external commands (``external_checks``): the operator file, the two-key gate
@@ -1519,6 +1523,7 @@ session-start guidance.
 - `frontend/src/components/export/ExportPanel.stages.test.tsx` — Ship stages (Epic U phase U5): the export panel splits by ``stage`` —
 - `frontend/src/components/export/ExportPanel.test.tsx` — _(no docstring)_
 - `frontend/src/components/export/ExportPanel.weightless.test.tsx` — _(no docstring)_
+- `frontend/src/components/export/ExportSmokeTest.test.tsx` — _(no docstring)_
 - `frontend/src/components/export/GuidedJsonCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/export/exportModelCard.test.ts` — _(no docstring)_
 - `frontend/src/components/gateway/GatewayCard.test.tsx` — _(no docstring)_

@@ -666,6 +666,15 @@
     border-radius: var(--radius-sm);
 }
 
+.export-smoke-test {
+    margin-bottom: var(--space-lg);
+}
+
+.export-smoke-test .input {
+    flex: 1;
+    min-width: 0;
+}
+
 .export-steps {
     margin: 0;
     padding-left: var(--space-xl);

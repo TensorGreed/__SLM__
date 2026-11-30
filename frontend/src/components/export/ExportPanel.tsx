@@ -19,6 +19,7 @@ import { defaultRunId, isBaselineRun } from '../evaluation/runSelection';
 import { cannotBeEvaluated, fetchEvalSummary } from '../../api/evalSummary';
 import './ExportPanel.css';
 import { modelCardLine } from './exportModelCard';
+import ExportSmokeTest, { type SmokeTestResult } from './ExportSmokeTest';
 
 /** Ship stages (Epic U phase U5). ``null`` = the one-page layout. */
 export type ShipStage = 'package' | 'publish' | 'deploy' | 'monitor';
@@ -1674,7 +1675,7 @@ export default function ExportPanel({ projectId, stage, openSection = null }: Ex
                 <div className="card" data-testid="export-publish-card">
                     <h3 className="u-card-title u-mb-sm">Publish to the Hugging Face Hub</h3>
                     <p className="u-hint u-mt0 u-mb-md">
-                        A completed Hugging Face export becomes a model repo: weights, tokenizer, model card (span taggers and passage readers), thresholds, plus the manifest and release notes under brewslm/. The server's HF_TOKEN or login is used; nothing is stored.
+                        A completed Hugging Face export becomes a model repo: weights, tokenizer, model card, thresholds (span taggers), plus the manifest and release notes under brewslm/. The server's HF_TOKEN or login is used; nothing is stored.
                     </p>
                     {(() => {
                         const hfExports = exportsList.filter((exp) => String(exp.export_format || exp.format || '').toLowerCase() === 'huggingface' && exp.status === 'completed');
@@ -1899,6 +1900,15 @@ export default function ExportPanel({ projectId, stage, openSection = null }: Ex
                                                                 <span className="u-text-tertiary">Path:</span>{' '}
                                                                 <code className="export-output-path__code">{exp.output_path}</code>
                                                             </div>
+                                                        )}
+
+                                                        {String(exp.export_format || exp.format || '').toLowerCase() === 'gguf' && exp.status === 'completed' && (
+                                                            <ExportSmokeTest
+                                                                projectId={projectId}
+                                                                exportId={exp.id}
+                                                                runId={exp.experiment_id}
+                                                                initial={(exp.manifest?.smoke_test as SmokeTestResult | undefined) || null}
+                                                            />
                                                         )}
 
                                                         <div className="manifest-viewer">
