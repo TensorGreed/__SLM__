@@ -1081,6 +1081,7 @@ session-start guidance.
 - `backend/tests/test_hub_publish.py` — Publish an export to the Hugging Face Hub: the pure front-matter helper,
 - `backend/tests/test_hyperparameter_sweep.py` — Hyperparameter grid bake-off sweep (Track 1, Epic C).
 - `backend/tests/test_id_reuse_guard.py` — T3 regression: a new row never inherits a deleted row's files through a reused id.
+- `backend/tests/test_intake_says_what_it_did.py` — Data intake says what it did (app fixes slice 4B).
 - `backend/tests/test_jobs_service.py` — Tests for the Jobs framework (Hardening Phase H1).
 - `backend/tests/test_json_extraction_scoring.py` — json-extraction: typed field_match scoring, null metrics, enum/type
 - `backend/tests/test_json_schema_bundle.py` — Multi-file JSON-Schema bundles: refs across files, offline-only, flattening parity, minimal instances.
@@ -1444,6 +1445,7 @@ session-start guidance.
 - `frontend/src/components/data/SyntheticPanel.test.tsx` — _(no docstring)_
 - `frontend/src/components/data/TaskShapeConfirmCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/data/ToolCatalogCard.test.tsx` — _(no docstring)_
+- `frontend/src/components/data/intakeText.test.ts` — Sources step honesty: the footer says "complete" only once a document is
 - `frontend/src/components/data/ownFilesWiring.test.tsx` — Payload equivalence for the own-files import (UI simplification pass, phase 3): Data › Sources
 - `frontend/src/components/deployment/DeployabilityScoreCard.test.tsx` — _(no docstring)_
 - `frontend/src/components/deployment/DeployedVersionsList.test.tsx` — _(no docstring)_

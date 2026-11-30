@@ -164,10 +164,53 @@ def _licence_text(value: Any) -> str | None:
 # ── remote licence lookups (best-effort, never raise) ───────────────────
 
 
-def hf_dataset_licence(dataset_id: str, token: str | None = None, config: str | None = None) -> str | None:
-    """A HuggingFace dataset's licence: the dataset-info licence of ``config``
-    (first config when unnamed), else the Hub card. ``None`` when offline /
-    private / not declared."""
+def hf_cached_card_licence(dataset_id: str) -> str | None:
+    """The ``license`` in a dataset card already in the local Hub cache (the
+    README's YAML front matter). Never touches the network; ``None`` when the
+    card is not cached or declares no licence."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        from huggingface_hub.repocard import metadata_load
+
+        path = try_to_load_from_cache(dataset_id, "README.md", repo_type="dataset")
+        if not isinstance(path, str) or not Path(path).is_file():
+            return None
+        return _licence_text((metadata_load(Path(path)) or {}).get("license"))
+    except Exception:  # noqa: BLE001 - unreadable card: licence unknown
+        return None
+
+
+def _hf_offline() -> bool:
+    try:
+        from huggingface_hub import constants
+
+        return bool(constants.HF_HUB_OFFLINE)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def hf_dataset_licence(
+    dataset_id: str,
+    token: str | None = None,
+    config: str | None = None,
+    *,
+    loaded_licence: Any = None,
+    offline: bool | None = None,
+) -> str | None:
+    """A HuggingFace dataset's licence, local sources first so an offline /
+    cached import still records the licence its card states:
+    ``loaded_licence`` (the ``info.license`` of the dataset just loaded), the
+    card in the local Hub cache, then — unless offline — the dataset-info
+    licence of ``config`` (first config when unnamed) and the Hub card.
+    ``None`` when none of them declares one."""
+    licence = _licence_text(loaded_licence)
+    if licence:
+        return licence
+    licence = hf_cached_card_licence(dataset_id)
+    if licence:
+        return licence
+    if offline if offline is not None else _hf_offline():
+        return None
     try:
         from datasets import get_dataset_infos
 

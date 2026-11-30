@@ -7,7 +7,7 @@ title: Cleaning
 
 # Cleaning
 
-Auto-generated reference for the **Cleaning** API. 5 endpoint(s).
+Auto-generated reference for the **Cleaning** API. 6 endpoint(s).
 
 For curated narrative + UI / CLI walkthroughs see the corresponding section under
 [Pipeline workflows](../../workflows/pipeline-overview.md), [Deployment](../../deployment/plan.md),
@@ -79,6 +79,7 @@ Content type: `application/json` — `CleanRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
+| `redact_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
@@ -112,6 +113,7 @@ Content type: `application/json` — `CleanBatchRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
+| `redact_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
@@ -157,12 +159,44 @@ Content type: `application/json` — `CleanBatchRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
+| `redact_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
 | Status | Schema | Description |
 |---|---|---|
 | `202` | `any` | Successful Response |
+| `422` | `HTTPValidationError` | Validation Error |
+
+
+### `POST /api/projects/{project_id}/cleaning/redaction-preview`
+
+**Redaction Preview**
+
+What PII redaction would change in these documents — counts per type,
+fields / rows / documents touched, a few before / after examples. Writes
+nothing; the Prepare step shows it before cleaning applies redaction.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `project_id` | `path` | `integer` | yes |  |
+
+**Request body** (required)
+
+Content type: `application/json` — `RedactionPreviewRequest`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `document_ids` | `integer[]` | yes |  |
+| `redact_pii_types` | `string[] \\| null` | no |  |
+
+**Responses**
+
+| Status | Schema | Description |
+|---|---|---|
+| `200` | `any` | Successful Response |
 | `422` | `HTTPValidationError` | Validation Error |
 
 

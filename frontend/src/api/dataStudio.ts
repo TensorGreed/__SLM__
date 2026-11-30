@@ -7,7 +7,8 @@ import type { PreparedProvenance } from './provenance';
 
 export type DataStudioVerdict = 'blocked' | 'needs_work' | 'ready';
 export type DataStudioCoachVerdict = 'blocked' | 'attention' | 'ready';
-export type DataStudioSourcesVerdict = 'empty' | 'attention' | 'healthy';
+/** ``in_progress``: documents still pending / processing (an unprocessed upload is not a usable source yet). */
+export type DataStudioSourcesVerdict = 'empty' | 'attention' | 'in_progress' | 'healthy';
 export type DataStudioMappingVerdict = 'empty' | 'attention' | 'ready';
 export type DataStudioDomainVerdict = 'unknown' | 'attention' | 'confirmed';
 export type DataStudioGoldSetVerdict = 'empty' | 'attention' | 'ready';

@@ -50,7 +50,9 @@ from app.services.synth_review_queue_service import list_review_queue
 
 IssueSeverity = Literal["blocker", "warning", "info"]
 OverviewVerdict = Literal["blocked", "needs_work", "ready"]
-SourcesVerdict = Literal["empty", "attention", "healthy"]
+# ``in_progress``: documents are still pending / processing (an upload not yet
+# processed is not a usable source, so the summary must not read "Healthy").
+SourcesVerdict = Literal["empty", "attention", "in_progress", "healthy"]
 MappingVerdict = Literal["empty", "attention", "ready"]
 DomainVerdict = Literal["unknown", "attention", "confirmed"]
 GoldSetVerdict = Literal["empty", "attention", "ready"]
@@ -5639,7 +5641,11 @@ async def build_data_studio_sources(
 
     if not datasets and not doc_rows:
         verdict: SourcesVerdict = "empty"
-    elif error_count or (datasets and empty_dataset_count == len(datasets)):
+    elif error_count:
+        verdict = "attention"
+    elif in_flight_count:
+        verdict = "in_progress"
+    elif datasets and empty_dataset_count == len(datasets):
         verdict = "attention"
     else:
         verdict = "healthy"
@@ -9934,7 +9940,7 @@ def _coach_status(
     verdict_token = str(verdict or "").strip().lower()
     if verdict_token == "empty":
         return "empty"
-    if verdict_token in {"attention", "needs_work", "unknown"}:
+    if verdict_token in {"attention", "needs_work", "unknown", "in_progress"}:
         return "attention"
     return "ready"
 

@@ -78,7 +78,7 @@ The cleaning stage normalises text, dedups, and runs a PII scan. The defaults fr
 
 ### UI
 
-**Data** → **Prepare** → **Clean All Documents**. The *Cleaning results* Details section shows row counts before / after, the PII findings (if any), and the dedup ratio.
+**Data** → **Prepare** → **Clean All Documents**. PII redaction is on by default, but nothing is rewritten silently: when the data holds PII, a preview first shows how many fields and rows redaction would change, per PII type, with a few before / after examples. Confirm, untick a type to keep it, or clean without redaction. The *Cleaning results* Details section then shows row counts before / after, the PII found and whether it was redacted or kept, toxic spans found and whether they were masked, and the dedup ratio. The Sources step only counts as complete once a document is accepted (a pending upload must be processed first).
 
 ### CLI
 
@@ -91,6 +91,8 @@ curl -X POST http://localhost:8000/api/projects/1/cleaning/clean-batch \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"document_ids": [1], "redact_pii": true}'
 ```
+
+Preview first (writes nothing): `POST /api/projects/1/cleaning/redaction-preview` with `{"document_ids": [1]}` returns `by_type`, `fields_changed`, `rows_changed`, `documents_changed` and `examples`. Pass `"redact_pii_types": ["email"]` to the clean call to redact only those types.
 
 If the PII scan blocks the run with `reason_code=cleaning_pii_block`, see [Common blockers](../reliability/common-blockers.md).
 

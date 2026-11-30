@@ -10,7 +10,8 @@
 }
 
 .data-studio-sources--empty,
-.data-studio-sources--attention {
+.data-studio-sources--attention,
+.data-studio-sources--in_progress {
     border-left: 4px solid var(--color-warning);
 }
 
@@ -89,7 +90,8 @@
 }
 
 .data-studio-sources__verdict--empty,
-.data-studio-sources__verdict--attention {
+.data-studio-sources__verdict--attention,
+.data-studio-sources__verdict--in_progress {
     background: var(--color-warning-bg);
     color: var(--color-warning);
 }

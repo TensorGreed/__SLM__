@@ -1,5 +1,6 @@
 """Data Ingestion service — handles file uploads, parsing, and storage."""
 
+import contextlib
 import json
 import os
 from datetime import datetime, timezone
@@ -639,6 +640,44 @@ async def inspect_remote_dataset(
     return {"error": f"Unsupported source type: {source_type}"}
 
 
+@contextlib.contextmanager
+def _hf_cache_fallback_watch(identifier: str):
+    """Yields a callable: True when ``datasets`` served ``identifier`` from its
+    local cache instead of the Hub (offline mode, or its "Using the latest
+    cached version" fallback when the Hub is unreachable)."""
+    import logging
+
+    seen: list[str] = []
+
+    class _Watch(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:  # noqa: D401
+            try:
+                message = record.getMessage()
+            except Exception:  # noqa: BLE001
+                return
+            if "cached version" in message and identifier in message:
+                seen.append(message)
+
+    handler = _Watch(level=logging.WARNING)
+    logger = logging.getLogger("datasets.load")
+    logger.addHandler(handler)
+
+    def _served_from_cache() -> bool:
+        if seen:
+            return True
+        try:
+            from datasets import config as _ds_config
+
+            return bool(getattr(_ds_config, "HF_HUB_OFFLINE", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    try:
+        yield _served_from_cache
+    finally:
+        logger.removeHandler(handler)
+
+
 async def ingest_remote_dataset(
     db: AsyncSession,
     project_id: int,
@@ -724,6 +763,9 @@ async def ingest_remote_dataset(
             "samples_ingested": m.get("num_samples", 0),
             "status": "accepted",
             "already_exists": True,
+            # Nothing was fetched: the rows are the earlier import's (the UI says so).
+            "source_mode": "cached",
+            "reused_document_id": best_cached_doc.id,
         }
     if best_cached_doc is not None:
         await _progress(
@@ -735,6 +777,7 @@ async def ingest_remote_dataset(
     raw_samples: list[dict] = []
     source_mode = "simulated"
     remote_licence: str | None = None
+    loaded_licence: Any = None
     target_samples = max_samples or 200
     hook_state = await resolve_project_domain_hooks(db, project_id)
     normalizer_hook_spec = hook_state.get("normalizer")
@@ -935,7 +978,11 @@ async def ingest_remote_dataset(
                 await _progress(f"[hf] loading dataset from HuggingFace Hub (attempt {attempt+1}/{max_retries})...")
                 # Using to_thread for sync load_dataset
                 import asyncio
-                hf_dataset = await asyncio.to_thread(load_dataset, identifier, **dataset_kwargs)
+                with _hf_cache_fallback_watch(identifier) as served_from_cache:
+                    hf_dataset = await asyncio.to_thread(load_dataset, identifier, **dataset_kwargs)
+                # The licence the loaded dataset carries (read from the cached
+                # dataset info: no network needed).
+                loaded_licence = getattr(getattr(hf_dataset, "info", None), "license", None)
 
                 await _progress("[hf] dataset loaded. Collecting rows...")
                 for i, row in enumerate(hf_dataset):
@@ -948,8 +995,13 @@ async def ingest_remote_dataset(
                     if (i + 1) % 200 == 0:
                         await _progress(f"[hf] collected {i + 1} rows")
 
-                source_mode = "live"
-                await _progress(f"[hf] collected {len(raw_samples)} rows")
+                # Offline mode, or the Hub was unreachable and `datasets` fell
+                # back to its local cache: the rows did not come from the Hub now.
+                source_mode = "cached" if served_from_cache() else "live"
+                await _progress(
+                    f"[hf] collected {len(raw_samples)} rows"
+                    + (" (from the local Hugging Face cache, not the Hub)" if source_mode == "cached" else "")
+                )
                 break  # Success!
 
             except Exception as e:
@@ -1243,11 +1295,17 @@ async def ingest_remote_dataset(
 
     # Licence & provenance ledger: one source per import, licence read from the
     # hub / API when the data came from there (best effort, never fatal).
-    if source_type == "huggingface" and source_mode.startswith("live"):
+    # A cached load reads the licence from the loaded dataset info / the cached
+    # card only (offline-safe); a live one may also ask the Hub.
+    if source_type == "huggingface" and (source_mode.startswith("live") or source_mode == "cached"):
         import asyncio as _aio
+        from functools import partial as _partial
 
         remote_licence = await _aio.to_thread(
-            provenance_service.hf_dataset_licence, identifier, hf_token, config_name
+            _partial(
+                provenance_service.hf_dataset_licence, identifier, hf_token, config_name,
+                loaded_licence=loaded_licence, offline=True if source_mode == "cached" else None,
+            )
         )
     ledger_kind = {"huggingface": provenance_service.KIND_HF, "kaggle": provenance_service.KIND_KAGGLE}.get(
         source_type, provenance_service.KIND_URL
@@ -1255,7 +1313,7 @@ async def ingest_remote_dataset(
     ledger_ref = "/".join(p for p in (config_name, split) if p) or None
     source = await provenance_service.create_source(
         db, project_id, kind=ledger_kind, title=f"{source_type}: {identifier}", locator=identifier,
-        ref=ledger_ref, licence=remote_licence if source_mode.startswith("live") else None,
+        ref=ledger_ref, licence=remote_licence if source_mode != "simulated" else None,
         metadata={"source_mode": source_mode},
     )
     await provenance_service.attach_document(

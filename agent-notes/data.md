@@ -197,7 +197,25 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   used to become ACCEPTED training text); scanned PDFs error out; HTML/DOCX
   tables supported. Cleaning a row file is row-preserving
   (`cleaning_service._clean_structured_document`: per-field PII redaction,
-  dup/empty drop, columns kept) — only documents are chunked. **Scanned
+  dup/empty drop, columns kept) — only documents are chunked.
+  **Intake says what it did (slice 4B)**: PII redaction stays default ON but is never silent —
+  `POST /cleaning/redaction-preview` (`cleaning_service.preview_redaction`, writes nothing) returns
+  `by_type`, `fields_changed` / `rows_changed` / `documents_changed` / `rows_scanned`, up to 6
+  `examples` (document, row, field, before / after window); code files / test-split files /
+  unprocessed text are listed with a status, not counted. CleaningPanel calls it first when redaction
+  is on and matches exist, groups by type (tick boxes, all on), and the user confirms ("Clean and redact
+  all/selected"), cleans without redaction, or cancels. Clean calls take `redact_pii_types`
+  (`PII_PATTERNS` keys, None = all; unknown names 400). Every clean result (and doc metadata) carries
+  `pii_redacted`, `pii_redacted_types`, `pii_kept_types`, `toxicity_masked`; the result card reads them
+  ("found, not masked" when masking was off). Phone pattern: separators with spaces
+  (`555 - 123 - 4567`), `(555) 123 4567` matched whole, never starts mid-token. Data Studio sources
+  verdict `in_progress` (pending / processing documents, ahead of the empty-datasets check) so a lone
+  pending upload never reads "Healthy"; the Sources footer (`intakeText.sourcesStepState`) is complete
+  only once a document is accepted. HF imports: `source_mode="cached"` when `datasets` served the
+  local cache (`HF_HUB_OFFLINE`, or its "Using the latest cached version" warning, watched by
+  `_hf_cache_fallback_watch`) — licence then read offline only; a reused earlier import returns
+  `source_mode="cached"` + `reused_document_id` and the Sources message says nothing was fetched.
+  Tests: `tests/test_intake_says_what_it_did.py`, `CleaningPanel.test.tsx`, `intakeText.test.ts`. **Scanned
   PDFs are OCR'd** (`file_parsers.parse_pdf`: pages with no text layer →
   `ocr_pdf_pages` = `pdftoppm -r 300` + `tesseract … stdout`, subprocess,
   no Python dep) when `ocr_available()` (both binaries on PATH and
@@ -691,9 +709,11 @@ sync with the source licence (PATCH writes it; the old `Imported from ...` place
   are stamped `source_document_id` (one document) / `source_document_ids` (several) so a later eval / rag mark
   reaches them; rows generated before G2 are unattributed (treated as `any`).
 - **Auto-fill**: uploads (`/upload`, `/upload-batch`: form `license_info` + `usage`; one source per
-  file, one per batch), hub import (`ingest_remote_dataset`: licence from `get_dataset_infos` then
-  the Hub card, via `hf_dataset_licence`; kaggle via `kaggle_dataset_licence(api, slug)`; url unknown;
-  licence only looked up for live imports), dataset-import `run_import` (one `dataset_import` source
+  file, one per batch), hub import (`ingest_remote_dataset`: licence via `hf_dataset_licence`, local
+  first — the loaded dataset's `info.license`, the card in the local Hub cache (`hf_cached_card_licence`:
+  `try_to_load_from_cache` + README front matter, never the network), then unless offline
+  `get_dataset_infos` and the Hub card; kaggle via `kaggle_dataset_licence(api, slug)`; url unknown;
+  no lookup for simulated rows), dataset-import `run_import` (one `dataset_import` source
   per run, `usage` request field, hf/kaggle `licence_of()` / `describe()["licence"]`), web crawl (one
   source per crawl, request `licence` - the dataset-import `web` source ignores it), git repo (one per
   import, `source_ref` = commit, licence = SPDX or unknown), predefined split (one source per role

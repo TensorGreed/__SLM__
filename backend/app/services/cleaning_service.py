@@ -28,7 +28,13 @@ from app.services.split_role_service import is_test_role_document
 
 PII_PATTERNS = {
     "email": re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'),
-    "phone": re.compile(r'\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b'),
+    # North-American numbers with any common separator, spaces around it allowed
+    # ("555 - 123 - 4567", "(555) 123 4567", "+1 555.123.4567"). The look-behind keeps a
+    # match from starting mid-number, and a parenthesised area code is matched whole
+    # (the old pattern left the "(" behind).
+    "phone": re.compile(
+        r'(?<![\w+])(?:\+?1[ \t]*[-.]?[ \t]*)?(?:\(\d{3}\)|\d{3})[ \t]*[-.]?[ \t]*\d{3}[ \t]*[-.]?[ \t]*\d{4}\b'
+    ),
     "ssn": re.compile(r'\b\d{3}-\d{2}-\d{4}\b'),
     "credit_card": re.compile(r'\b(?:\d{4}[-\s]?){3}\d{4}\b'),
     "ip_address": re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b'),
@@ -56,9 +62,12 @@ def detect_pii(text: str) -> list[dict]:
     return findings
 
 
-def redact_pii(text: str) -> str:
-    """Replace PII patterns with [REDACTED] placeholders."""
+def redact_pii(text: str, types: "set[str] | frozenset[str] | list[str] | None" = None) -> str:
+    """Replace PII patterns with [REDACTED] placeholders. ``types`` limits it to
+    those PII types (None = every type)."""
     for pii_type, pattern in PII_PATTERNS.items():
+        if types is not None and pii_type not in types:
+            continue
         text = pattern.sub(f"[REDACTED_{pii_type.upper()}]", text)
     return text
 
@@ -445,6 +454,37 @@ async def remove_documents_from_cleaned(
     return removed
 
 
+def _normalize_pii_types(types: "list[str] | None") -> "frozenset[str] | None":
+    """The PII types to redact: None = all; unknown names raise (a typo must not
+    silently leave a type unredacted)."""
+    if types is None:
+        return None
+    chosen = frozenset(str(t).strip() for t in types if str(t).strip())
+    unknown = sorted(chosen - set(PII_PATTERNS))
+    if unknown:
+        raise ValueError(f"Unknown PII type(s): {', '.join(unknown)}. Known: {', '.join(PII_PATTERNS)}.")
+    return chosen
+
+
+def _applied_flags(
+    pii_findings: list[dict],
+    toxicity_findings: list[dict],
+    redact: bool,
+    redact_toxic: bool,
+    pii_types: "frozenset[str] | None",
+) -> dict:
+    """What cleaning actually did with what it found, so the UI never says
+    "redacted" / "masked" for a pass that only counted."""
+    found_types = {f["type"] for f in pii_findings}
+    redacted_types = sorted(found_types if pii_types is None else found_types & pii_types) if redact else []
+    return {
+        "pii_redacted": bool(redacted_types),
+        "pii_redacted_types": redacted_types,
+        "pii_kept_types": sorted(found_types - set(redacted_types)),
+        "toxicity_masked": bool(redact_toxic and toxicity_findings),
+    }
+
+
 def _clean_value(
     value: object,
     *,
@@ -452,6 +492,7 @@ def _clean_value(
     redact_toxic: bool,
     pii_findings: list[dict],
     toxicity_findings: list[dict],
+    pii_types: "frozenset[str] | None" = None,
 ) -> object:
     if isinstance(value, str):
         text = value.strip()
@@ -460,20 +501,20 @@ def _clean_value(
         pii_findings.extend(pii)
         toxicity_findings.extend(toxic)
         if redact and pii:
-            text = redact_pii(text)
+            text = redact_pii(text, pii_types)
         if redact_toxic and toxic:
             text = redact_toxicity(text)
         return text
     if isinstance(value, list):
         return [
             _clean_value(v, redact=redact, redact_toxic=redact_toxic,
-                         pii_findings=pii_findings, toxicity_findings=toxicity_findings)
+                         pii_findings=pii_findings, toxicity_findings=toxicity_findings, pii_types=pii_types)
             for v in value
         ]
     if isinstance(value, dict):
         return {
             k: _clean_value(v, redact=redact, redact_toxic=redact_toxic,
-                            pii_findings=pii_findings, toxicity_findings=toxicity_findings)
+                            pii_findings=pii_findings, toxicity_findings=toxicity_findings, pii_types=pii_types)
             for k, v in value.items()
         }
     return value
@@ -490,6 +531,7 @@ async def _clean_structured_document(
     *,
     redact: bool,
     redact_toxic: bool,
+    pii_types: "frozenset[str] | None" = None,
 ) -> dict:
     """Row-preserving cleaning: per-field PII/toxicity redaction, drop empty
     and exact-duplicate rows, keep every column. Fields starting with ``_``
@@ -513,6 +555,7 @@ async def _clean_structured_document(
                 redact_toxic=redact_toxic,
                 pii_findings=pii_findings,
                 toxicity_findings=toxicity_findings,
+                pii_types=pii_types,
             )
         content = {k: v for k, v in cleaned_row.items() if not str(k).startswith("_")}
         if not any(isinstance(v, str) and v for v in content.values()) and not any(
@@ -561,12 +604,14 @@ async def _clean_structured_document(
         "toxicity_count": len(toxicity_findings),
         "toxicity_types": sorted({f["type"] for f in toxicity_findings}),
         "chunk_count": len(entries),
+        **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
     }
     await db.flush()
     await db.refresh(doc)
     return {
         "document_id": doc.id,
         "structured": True,
+        **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
         "quality_score": quality,
         "pii_findings": pii_findings,
         "toxicity_findings": toxicity_findings,
@@ -663,6 +708,7 @@ async def _clean_code_document(
         "language": language,
         "redaction": "skipped_for_code",
         "page_furniture": {"enabled": False, "furniture_lines_removed": 0},
+        **_applied_flags(pii_findings, toxicity_findings, False, False, None),
     }
     await db.flush()
     await db.refresh(doc)
@@ -679,6 +725,7 @@ async def _clean_code_document(
         "page_furniture": doc.metadata_["page_furniture"],
         "redaction": "skipped_for_code",
         "language": language,
+        **_applied_flags(pii_findings, toxicity_findings, False, False, None),
     }
 
 
@@ -691,8 +738,12 @@ async def clean_document(
     redact: bool = True,
     redact_toxic: bool = False,
     remove_page_furniture: bool | None = None,
+    redact_pii_types: "list[str] | None" = None,
 ) -> dict:
     """Run full cleaning pipeline on a document.
+
+    ``redact_pii_types`` limits PII redaction to those types (``PII_PATTERNS``
+    keys; None = every type) — the preview lets the user keep a type.
 
     ``remove_page_furniture`` drops repeated page headers / footers / page
     numbers (``services/page_furniture``) before chunking — documents with
@@ -710,6 +761,7 @@ async def clean_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise ValueError(f"Document {document_id} not found")
+    pii_types = _normalize_pii_types(redact_pii_types)
     if is_test_role_document(doc):
         # Cleaning writes the rows / chunks that seed synthetic data, passage
         # indexes and the cleaned training pool: a held-out test file never
@@ -741,6 +793,7 @@ async def clean_document(
                 structured_rows,
                 redact=redact,
                 redact_toxic=redact_toxic,
+                pii_types=pii_types,
             )
 
     # Read extracted text
@@ -780,7 +833,7 @@ async def clean_document(
 
     # Step 3: Redact PII if requested
     if redact and pii_findings:
-        cleaned = redact_pii(cleaned)
+        cleaned = redact_pii(cleaned, pii_types)
     if redact_toxic and toxicity_findings:
         cleaned = redact_toxicity(cleaned)
 
@@ -832,6 +885,7 @@ async def clean_document(
         "cleaned_chars": len(cleaned),
         "chunk_count": len(chunks),
         "page_furniture": furniture,
+        **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
     }
     await db.flush()
     await db.refresh(doc)
@@ -847,6 +901,149 @@ async def clean_document(
         "text_hash": text_hash,
         "furniture_lines_removed": int(furniture.get("furniture_lines_removed") or 0),
         "page_furniture": furniture,
+        **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
+    }
+
+
+# ── Redaction preview (no writes) ─────────────────────────────────────
+
+PREVIEW_MAX_EXAMPLES = 6
+PREVIEW_SNIPPET_RADIUS = 40
+
+
+def _snippet_pair(text: str, types: "frozenset[str] | None") -> tuple[str, str] | None:
+    """A short before / after window around the first PII match in ``text``."""
+    first: "re.Match[str] | None" = None
+    for pii_type, pattern in PII_PATTERNS.items():
+        if types is not None and pii_type not in types:
+            continue
+        match = pattern.search(text)
+        if match and (first is None or match.start() < first.start()):
+            first = match
+    if first is None:
+        return None
+    start = max(0, first.start() - PREVIEW_SNIPPET_RADIUS)
+    end = min(len(text), first.end() + PREVIEW_SNIPPET_RADIUS)
+    before = text[start:end]
+    after = redact_pii(before, types)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return f"{prefix}{before}{suffix}", f"{prefix}{after}{suffix}"
+
+
+async def preview_redaction(
+    db: AsyncSession,
+    project_id: int,
+    document_ids: list[int],
+    *,
+    redact_pii_types: "list[str] | None" = None,
+) -> dict:
+    """What PII redaction would change in these documents, without changing
+    anything: fields / rows / documents touched, matches per PII type, and a
+    few before / after examples. Source files are exempt (cleaning keeps code
+    verbatim), test-split files are never cleaned, unprocessed text documents
+    are reported as such. The Prepare step shows this before cleaning applies
+    redaction, so the user confirms it (or keeps some types) instead of
+    finding rewritten rows later."""
+    pii_types = _normalize_pii_types(redact_pii_types)
+    result = await db.execute(
+        select(RawDocument)
+        .join(Dataset, Dataset.id == RawDocument.dataset_id)
+        .where(Dataset.project_id == project_id, RawDocument.id.in_(list(document_ids or [])))
+    )
+    docs = {d.id: d for d in result.scalars().all()}
+    by_type: dict[str, int] = {}
+    examples: list[dict] = []
+    per_doc: list[dict] = []
+    totals = {"documents_changed": 0, "fields_changed": 0, "rows_changed": 0, "rows_scanned": 0}
+
+    def _count(text: str) -> bool:
+        changed = False
+        for finding in detect_pii(text):
+            if pii_types is not None and finding["type"] not in pii_types:
+                continue
+            by_type[finding["type"]] = by_type.get(finding["type"], 0) + 1
+            changed = True
+        return changed
+
+    def _example(doc: RawDocument, field: str | None, row_index: int | None, text: str) -> None:
+        if len(examples) >= PREVIEW_MAX_EXAMPLES:
+            return
+        pair = _snippet_pair(text, pii_types)
+        if pair:
+            examples.append({
+                "document_id": doc.id, "filename": doc.filename, "field": field, "row_index": row_index,
+                "before": pair[0], "after": pair[1],
+            })
+
+    for doc_id in document_ids or []:
+        doc = docs.get(doc_id)
+        if doc is None:
+            per_doc.append({"document_id": doc_id, "status": "not_found"})
+            continue
+        entry: dict = {"document_id": doc.id, "filename": doc.filename, "fields_changed": 0, "rows_changed": 0}
+        if is_test_role_document(doc):
+            per_doc.append({**entry, "status": "skipped_test_file"})
+            continue
+        if is_code_document(doc):
+            per_doc.append({**entry, "status": "skipped_code"})
+            continue
+        source_path = Path(doc.file_path)
+        rows: list = []
+        if is_tabular(source_path) and source_path.exists():
+            try:
+                rows = load_rows(source_path)
+            except ValueError:
+                rows = []
+        if rows and all(isinstance(r, dict) for r in rows):
+            for index, row in enumerate(rows):
+                totals["rows_scanned"] += 1
+                row_changed = False
+
+                def _walk(value: object, field: str) -> None:
+                    nonlocal row_changed
+                    if isinstance(value, str):
+                        if _count(value.strip()):
+                            entry["fields_changed"] += 1
+                            row_changed = True
+                            _example(doc, field, index, value.strip())
+                    elif isinstance(value, list):
+                        for item in value:
+                            _walk(item, field)
+                    elif isinstance(value, dict):
+                        for sub_key, sub_value in value.items():
+                            _walk(sub_value, f"{field}.{sub_key}")
+
+                for key, value in row.items():
+                    if str(key).startswith("_"):
+                        continue
+                    _walk(value, str(key))
+                if row_changed:
+                    entry["rows_changed"] += 1
+            entry["status"] = "structured"
+        else:
+            extracted = source_path.with_suffix(".extracted.txt")
+            if not extracted.exists():
+                per_doc.append({**entry, "status": "not_processed"})
+                continue
+            text = remove_boilerplate(extracted.read_text(encoding="utf-8"))
+            if _count(text):
+                entry["fields_changed"] = 1
+                _example(doc, None, None, text)
+            entry["status"] = "text"
+        totals["fields_changed"] += entry["fields_changed"]
+        totals["rows_changed"] += entry["rows_changed"]
+        if entry["fields_changed"]:
+            totals["documents_changed"] += 1
+        per_doc.append(entry)
+
+    return {
+        **totals,
+        "matches": sum(by_type.values()),
+        "by_type": dict(sorted(by_type.items())),
+        "known_types": list(PII_PATTERNS),
+        "examples": examples,
+        "documents": per_doc,
     }
 
 
@@ -882,6 +1079,7 @@ class CleaningTask:
     redact_pii: bool
     redact_toxicity: bool
     remove_page_furniture: bool | None = None
+    redact_pii_types: list[str] | None = None
 
     status: str = "pending"  # pending | running | completed | failed
     completed: int = 0
@@ -971,6 +1169,7 @@ async def _run_cleaning_task(task: CleaningTask) -> None:
                         task.redact_pii,
                         task.redact_toxicity,
                         remove_page_furniture=task.remove_page_furniture,
+                        redact_pii_types=task.redact_pii_types,
                     )
                     await db.commit()
                     task.results.append(result)
@@ -1001,6 +1200,7 @@ def start_clean_batch_task(
     redact_pii: bool,
     redact_toxicity: bool,
     remove_page_furniture: bool | None = None,
+    redact_pii_types: list[str] | None = None,
 ) -> CleaningTask:
     """Register a new cleaning task + start it on the event loop.
 
@@ -1019,6 +1219,7 @@ def start_clean_batch_task(
         redact_pii=redact_pii,
         redact_toxicity=redact_toxicity,
         remove_page_furniture=remove_page_furniture,
+        redact_pii_types=list(redact_pii_types) if redact_pii_types is not None else None,
     )
     with _CLEANING_TASKS_LOCK:
         _CLEANING_TASKS[task.task_id] = task

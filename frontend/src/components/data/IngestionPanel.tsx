@@ -19,6 +19,7 @@ import DatasetImportWizard from './DatasetImportWizard';
 import DocumentSampleAccordion from './DocumentSampleAccordion';
 import SavedMappingsPanel from './SavedMappingsPanel';
 import './IngestionPanel.css';
+import { importDoneMessage, sourcesStepState, type RemoteImportResult } from './intakeText';
 import SeedDocumentsCard from './SeedDocumentsCard';
 import DocumentSourceImportCard from './DocumentSourceImportCard';
 import DetailsDrawer, { type DetailSection } from '../shared/DetailsDrawer';
@@ -45,11 +46,7 @@ interface RemoteImportQueueResponse {
 
 interface RemoteImportStatusResponse {
     status: 'running' | 'completed' | 'failed' | string;
-    result?: {
-        samples_ingested?: number;
-        source_type?: string;
-        identifier?: string;
-    };
+    result?: RemoteImportResult;
     result_visible_in_api_db?: boolean;
     warning?: string;
     error?: string;
@@ -144,6 +141,7 @@ function docProvenance(doc: RawDocument): string {
 
 export default function IngestionPanel({ projectId, onNextStep , extraDetails = [], openSection = null }: IngestionPanelProps) {
     const [documents, setDocuments] = useState<RawDocument[]>([]);
+    const sourcesStep = sourcesStepState(documents);
     const [isLoading, setIsLoading] = useState(false);
     const [isUploading, setIsUploading] = useState(false);
     const [dragOver, setDragOver] = useState(false);
@@ -306,16 +304,13 @@ export default function IngestionPanel({ projectId, onNextStep , extraDetails = 
                 );
                 const status = statusRes.data;
                 if (status.status === 'completed') {
-                    const imported = status.result?.samples_ingested ?? 0;
-                    const source = status.result?.source_type ?? activeTab;
-                    const identifier = status.result?.identifier ?? remoteId;
                     if (status.result_visible_in_api_db === false) {
                         setImportStatus(
                             status.warning
                                 || 'Import completed in worker, but this API process cannot see the document. Verify API/worker DATABASE_URL alignment and restart both.',
                         );
                     } else {
-                        setImportStatus(`Imported ${imported} samples from ${source}:${identifier}`);
+                        setImportStatus(importDoneMessage(status.result, activeTab, remoteId));
                     }
                     setIsImporting(false);
                     setActiveReportPath(null);
@@ -1184,8 +1179,8 @@ export default function IngestionPanel({ projectId, onNextStep , extraDetails = 
                     currentStep="Sources"
                     nextStep="Prepare"
                     nextStepIcon=""
-                    isComplete={documents.length > 0}
-                    hint="Upload files or import a dataset to continue"
+                    isComplete={sourcesStep.complete}
+                    hint={sourcesStep.hint}
                     onNext={onNextStep}
                 />
             )}

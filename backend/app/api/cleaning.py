@@ -8,10 +8,17 @@ from app.database import get_db
 from app.services.cleaning_service import (
     clean_document,
     get_clean_task_status,
+    preview_redaction,
     start_clean_batch_task,
 )
 
 router = APIRouter(prefix="/projects/{project_id}/cleaning", tags=["Cleaning"])
+
+
+def _validate_types(types: list[str] | None) -> None:
+    from app.services.cleaning_service import _normalize_pii_types
+
+    _normalize_pii_types(types)
 
 
 class CleanRequest(BaseModel):
@@ -23,6 +30,9 @@ class CleanRequest(BaseModel):
     # Drop repeated page headers / footers / page numbers (documents with
     # page breaks). None = what the document was last cleaned with, else on.
     remove_page_furniture: bool | None = None
+    # PII types to redact (``cleaning_service.PII_PATTERNS`` keys); None = all.
+    # The redaction preview lets the user keep a type before cleaning applies.
+    redact_pii_types: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_overlap(self):
@@ -40,6 +50,9 @@ class CleanBatchRequest(BaseModel):
     # Drop repeated page headers / footers / page numbers (documents with
     # page breaks). None = what the document was last cleaned with, else on.
     remove_page_furniture: bool | None = None
+    # PII types to redact (``cleaning_service.PII_PATTERNS`` keys); None = all.
+    # The redaction preview lets the user keep a type before cleaning applies.
+    redact_pii_types: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_overlap(self):
@@ -65,6 +78,7 @@ async def clean_single(
             req.redact_pii,
             req.redact_toxicity,
             remove_page_furniture=req.remove_page_furniture,
+            redact_pii_types=req.redact_pii_types,
         )
         return result
     except ValueError as e:
@@ -91,6 +105,7 @@ async def clean_batch(
                 req.redact_pii,
                 req.redact_toxicity,
                 remove_page_furniture=req.remove_page_furniture,
+                redact_pii_types=req.redact_pii_types,
             )
             results.append(result)
         except Exception as e:
@@ -119,6 +134,10 @@ async def clean_batch_async(
     (``cloud_burst_service``).
     """
 
+    try:
+        _validate_types(req.redact_pii_types)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     task = start_clean_batch_task(
         project_id=project_id,
         document_ids=req.document_ids,
@@ -127,8 +146,29 @@ async def clean_batch_async(
         redact_pii=req.redact_pii,
         redact_toxicity=req.redact_toxicity,
         remove_page_furniture=req.remove_page_furniture,
+        redact_pii_types=req.redact_pii_types,
     )
     return task.to_dict()
+
+
+class RedactionPreviewRequest(BaseModel):
+    document_ids: list[int] = Field(..., min_length=1, max_length=1000)
+    redact_pii_types: list[str] | None = None
+
+
+@router.post("/redaction-preview")
+async def redaction_preview(
+    project_id: int,
+    req: RedactionPreviewRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """What PII redaction would change in these documents — counts per type,
+    fields / rows / documents touched, a few before / after examples. Writes
+    nothing; the Prepare step shows it before cleaning applies redaction."""
+    try:
+        return await preview_redaction(db, project_id, req.document_ids, redact_pii_types=req.redact_pii_types)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.get("/tasks/{task_id}")

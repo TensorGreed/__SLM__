@@ -134,4 +134,22 @@ describe('DataStudioSourcesSummaryPanel', () => {
         });
         expect(screen.getByText(/Use the import controls below/i)).toBeInTheDocument();
     });
+
+    it('says still processing, not healthy, while the only upload is pending', async () => {
+        apiMock.get.mockResolvedValueOnce({
+            data: {
+                ...sourcesPayload,
+                verdict: 'in_progress',
+                totals: { ...sourcesPayload.totals, accepted_documents: 0, pending_documents: 1, error_documents: 0 },
+            },
+        });
+
+        render(<DataStudioSourcesSummaryPanel projectId={1} />);
+
+        await waitFor(() => {
+            expect(screen.getByText('Still processing')).toBeInTheDocument();
+        });
+        expect(screen.queryByText('Healthy')).not.toBeInTheDocument();
+        expect(screen.getByText(/Process them before cleaning/)).toBeInTheDocument();
+    });
 });

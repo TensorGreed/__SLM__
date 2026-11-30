@@ -44,6 +44,10 @@ const SOURCE_VERDICT_COPY: Record<DataStudioSources['verdict'], { label: string;
         label: 'Needs attention',
         detail: 'Some source records need review before training.',
     },
+    in_progress: {
+        label: 'Still processing',
+        detail: 'Some uploads are pending or processing. Process them before cleaning; until then they are not part of your data.',
+    },
     healthy: {
         label: 'Healthy',
         detail: 'Sources are connected and ready for the next data step.',
