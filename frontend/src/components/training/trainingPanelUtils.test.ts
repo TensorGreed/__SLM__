@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { finalizeRunnerLogs, parseMetricFromLogLine, runTotalEpochs } from './trainingPanelUtils';
+import {
+  finalizeRunnerLogs,
+  metricsAfterHistoryFetch,
+  parseMetricFromLogLine,
+  runTotalEpochs,
+} from './trainingPanelUtils';
 
 describe('finalizeRunnerLogs', () => {
     it('drops stale progress-bar lines, appends a completed line, is idempotent', () => {
@@ -53,4 +58,24 @@ describe('parseMetricFromLogLine: lines that are not trainer steps (phase 7i)', 
         expect(parseMetricFromLogLine('SLM_METRIC {"step": 216, "epoch": 8.0, "eval_loss": 2.8}', 1))
             .toEqual({ experiment_id: 1, step: 216, epoch: 8, eval_loss: 2.8 });
     });
+});
+
+describe('metricsAfterHistoryFetch (app-fix S7-d)', () => {
+  const live = [
+    { experiment_id: 7, step: 20, epoch: 0.74, train_loss: 3.8 },
+    { experiment_id: 7, step: 40, epoch: 1.48, train_loss: 3.2 },
+  ];
+
+  it('keeps the streamed points when a cancelled run has no saved history yet', () => {
+    expect(metricsAfterHistoryFetch(live, [], 7)).toEqual(live);
+  });
+
+  it('prefers the saved history when there is one', () => {
+    const saved = [{ experiment_id: 7, step: 100, epoch: 3.7, train_loss: 2.1 }];
+    expect(metricsAfterHistoryFetch(live, saved, 7)).toEqual(saved);
+  });
+
+  it("never keeps another run's points", () => {
+    expect(metricsAfterHistoryFetch(live, [], 8)).toEqual([]);
+  });
 });

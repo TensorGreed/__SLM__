@@ -85,6 +85,7 @@ model.mkdir(parents=True, exist_ok=True)
 (out / "training_report.json").write_text(json.dumps({
     "status": "completed", "finished_at": "2026-11-24T00:00:00Z", "final_train_loss": 1.4,
     "epochs": 2.2222, "total_steps": steps, "max_steps": cfg.get("max_steps"),
+    "trainer_plan": {"batch_size": 2, "gradient_accumulation_steps": 1, "gradient_checkpointing": False},
 }))
 print(json.dumps({"status": "completed"}), flush=True)
 '''
@@ -261,6 +262,13 @@ class LocalRuntimeTests(unittest.TestCase):
         self.assertTrue(any(str(t).startswith("[local] starting") for t in logs), logs[:5])
         # No process record left behind.
         self.assertIsNone(tps.read_training_process(row["output_dir"]))
+        # App-fix I: the batch settings the trainer reported reach the run ("Why this plan" reads them).
+        self.assertEqual(runtime["trainer_plan"],
+                         {"batch_size": 2, "gradient_accumulation_steps": 1, "gradient_checkpointing": False})
+        # App-fix D: the runner left the last streamed step / loss for the watcher.
+        live = training_service.read_live_progress(row["output_dir"])
+        self.assertEqual((live.get("step"), live.get("total_steps")), (60, 60))
+        self.assertAlmostEqual(live.get("train_loss"), 1.4)
 
         jobs = _CLIENT.get("/api/jobs/active", params={"include_recently_completed": "true", "limit": 50}).json()["jobs"]
         mine = [j for j in jobs if j.get("project_id") == project_id]

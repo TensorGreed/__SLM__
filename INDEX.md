@@ -992,6 +992,7 @@ session-start guidance.
 - `backend/tests/test_compliance_bundles.py` — Compliance bundles: built-in bundles are data (types + definitions +
 - `backend/tests/test_context_grounding.py` — context_grounding code check: term extractors per language family (true positives + false-positive
 - `backend/tests/test_continued_pretraining.py` — Continued pretraining for documents-only projects (Wave 2c-1).
+- `backend/tests/test_cost_estimate_runtime.py` — The cost estimate follows the run's training runtime (app-fix slice 2, items A + B).
 - `backend/tests/test_curriculum_ab.py` — Tests for the Phase 6c A/B harness (pure-function pieces).
 - `backend/tests/test_curriculum_api.py` — Tests for the curriculum-preview API (USER-SUCCESS Epic 6 Phase 6a).
 - `backend/tests/test_curriculum_phase6d_defaults.py` — Tests for the Phase 6d default-on heuristic + Coach Mode nudge.
@@ -1285,6 +1286,7 @@ session-start guidance.
 - `backend/tests/test_sft_lift_summary_service.py` — Tests for the "Did SFT help?" lift summary (Theme 8 Epic 4).
 - `backend/tests/test_shared_connection_rollback_guard.py` — The SQLite StaticPool rollback guard (``app.database``).
 - `backend/tests/test_simulate_run_history.py` — Simulate-run UI fixes: preflight bnb warning, per-step metrics history.
+- `backend/tests/test_simulated_run_plan_and_eval_cadence.py` — App-fix slice 2, items H + S7-e.
 - `backend/tests/test_slice_breakdown.py` — Per-slice breakdown on an eval result (P5b gap 4): row tags, project slices, Wilson intervals.
 - `backend/tests/test_slice_definitions_slice1.py` — Quality-Lift phase 2, slice 1 — slice_definitions schema + endpoints.
 - `backend/tests/test_slice_evaluator_slice2.py` — Quality-Lift phase 2, slice 2 — slice predicate evaluator + handler wrapper.
@@ -1357,6 +1359,7 @@ session-start guidance.
 - `backend/tests/test_user_probe_packs.py` — User-authored probe packs: runner properties, severity / critical
 - `backend/tests/test_vision_language_adapter_prompt_wrap.py` — ι-fix tests — vision-language-pair adapter writes the
 - `backend/tests/test_warmstart_checkpoint.py` — Unit tests for the warm-start checkpoint trainer's non-GPU logic.
+- `backend/tests/test_watcher_live_progress.py` — App-fix slice 2, item D: the bell tracks a real run between checkpoints.
 - `backend/tests/test_web_crawl_source.py` — Website document source: crawler policy (robots, prefixes, rejects, cache),
 - `backend/tests/test_yaml_duplicate_keys.py` — The ``yaml_parse`` code check refuses duplicate mapping keys at any nesting level (PyYAML keeps the
 
@@ -1571,6 +1574,7 @@ session-start guidance.
 - `frontend/src/components/training/TrainingPanel.autoEpochs.test.tsx` — Auto epochs survives the prefill (phase 7i fix pass, A). Coming back to Train after a run exists prefills the
 - `frontend/src/components/training/TrainingPanel.back.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/TrainingPanel.draft.test.tsx` — Unsaved Train form edits survive leaving Train (UI simplification phase 7b, gap N5): a draft per project in
+- `frontend/src/components/training/TrainingPanel.evalCadence.test.tsx` — App-fix S7-e: the eval / save cadence nobody chose follows the run. Run create marks ``eval_steps_auto`` when
 - `frontend/src/components/training/TrainingPanel.finishedRun.test.tsx` — _(no docstring)_
 - `frontend/src/components/training/TrainingPanel.form.test.tsx` — The Train form layout (Epic U phase U2): readiness from the preflight,
 - `frontend/src/components/training/TrainingPanel.multiSeed.test.tsx` — Quality-Lift phase 7 slice 3 — MultiSeedConfigSection tests.

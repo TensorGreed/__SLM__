@@ -323,7 +323,22 @@ def _effective_training_config(project: Project) -> TrainingConfig:
         # An applied epoch count is an explicit choice — the trainer
         # honours it verbatim instead of the dataset-size policy.
         init_kwargs["auto_epochs"] = False
+    if "eval_steps" not in overrides and "save_steps" not in overrides:
+        # Nobody chose the cadence: a run created from the Train form records ``eval_steps_auto`` and the
+        # trainer checks about 10 times over its planned steps (``training_epoch_policy.auto_eval_cadence``).
+        init_kwargs["eval_steps_auto"] = True
     return TrainingConfig(**init_kwargs)
+
+
+def _effective_eval_steps(cfg: TrainingConfig, total_steps: int) -> int:
+    """The eval cadence the trainer will use: the auto cadence when ``eval_steps_auto``, else ``eval_steps``."""
+    if cfg.eval_steps_auto:
+        from app.services.training_epoch_policy import auto_eval_cadence
+
+        cadence = auto_eval_cadence(total_steps=total_steps, eval_steps=cfg.eval_steps, save_steps=cfg.save_steps)
+        if cadence is not None:
+            return int(cadence["eval_steps"])
+    return int(cfg.eval_steps)
 
 
 def _run_shape(labelled_rows: int, cfg: TrainingConfig) -> tuple[int, int]:
@@ -535,21 +550,24 @@ def _eval_cadence_signal(
         cfg.batch_size,
         grad_accum,
     )
-    eval_obs = total_steps // max(1, cfg.eval_steps)
+    eval_steps = _effective_eval_steps(cfg, total_steps)
+    eval_obs = total_steps // max(1, eval_steps)
 
     if eval_obs >= EVAL_OBS_WARN:
+        auto_note = " (scaled to the run because the cadence was left at its default)" if eval_steps != cfg.eval_steps else ""
         return _make_signal(
             id="training_config.eval_cadence_too_sparse",
             severity="ok",
             headline=(
                 f"The run checks itself on validation data ≈ {eval_obs} times "
-                f"(every {cfg.eval_steps} steps of ~{total_steps}). "
+                f"(every {eval_steps} steps of ~{total_steps}{auto_note}). "
                 f"Enough points for a learning curve."
             ),
             context={
                 "total_steps": total_steps,
-                "eval_steps": cfg.eval_steps,
+                "eval_steps": eval_steps,
                 "eval_observations": eval_obs,
+                "eval_steps_auto": bool(cfg.eval_steps_auto),
             },
         )
 

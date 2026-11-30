@@ -29,6 +29,10 @@ interface CostEstimate {
     confidence_band: 'high' | 'medium' | 'low';
     calibration: { cohort: string; sample_count: number };
     pricing: { hourly_rate_usd: number; source: string };
+    /** The run's resolved training runtime (``auto`` follows the server default). */
+    runtime_id?: string | null;
+    /** True when that runtime is the simulated one: no GPU used, so no estimate is shown. */
+    simulated?: boolean;
 }
 
 interface PreRunConfirmModalProps {
@@ -111,8 +115,12 @@ export default function PreRunConfirmModal({
         };
     }, [projectId, config, baseModel, targetProfileId]);
 
-    // A simulated run uses no GPU, so a GPU-hours / USD / CO2 estimate would mislead.
-    const isSimulated = String(config?.['training_runtime_id'] ?? '').trim() === 'builtin.simulate';
+    // A simulated run uses no GPU, so a GPU-hours / USD / CO2 estimate would mislead. The estimator resolves
+    // ``auto`` to the server's runtime, so a run left on ``auto`` on a simulate server counts too.
+    const isSimulated =
+        String(config?.['training_runtime_id'] ?? '').trim() === 'builtin.simulate'
+        || Boolean(estimate?.simulated);
+    const onLocalHardware = estimate?.pricing.source === 'local_hardware';
     // Phase 7l: a quick CPU run uses no GPU either; it says what it will do on the CPU instead.
     const isQuickCpu = !isSimulated && String(config?.['run_preset'] ?? '') === 'quick_cpu';
 
@@ -167,7 +175,9 @@ export default function PreRunConfirmModal({
                                 </li>
                                 <li>
                                     <span>USD</span>
-                                    <strong>${estimate.usd.toFixed(2)}</strong>
+                                    <strong>
+                                        {onLocalHardware ? '$0 · local hardware' : `$${estimate.usd.toFixed(2)}`}
+                                    </strong>
                                 </li>
                                 <li>
                                     <span>CO₂</span>
@@ -176,8 +186,9 @@ export default function PreRunConfirmModal({
                                 <li>
                                     <span>Pricing</span>
                                     <strong>
-                                        ${estimate.pricing.hourly_rate_usd.toFixed(2)}/h ·{' '}
-                                        {estimate.pricing.source}
+                                        {onLocalHardware
+                                            ? 'Runs on this server: no hourly charge'
+                                            : `$${estimate.pricing.hourly_rate_usd.toFixed(2)}/h · ${estimate.pricing.source}`}
                                     </strong>
                                 </li>
                                 <li>

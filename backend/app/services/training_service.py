@@ -39,6 +39,7 @@ from app.services.alignment_dataset_service import (
 )
 from app.services.training_runtime_service import (
     BUILTIN_LOCAL_PROCESS_RUNTIME_ID,
+    BUILTIN_SIMULATE_RUNTIME_ID,
     TrainingRuntimeStartContext,
     get_runtime_spec,
     resolve_training_runtime_id,
@@ -928,6 +929,12 @@ async def _monitor_external_training(
                     # ``config._runtime``, not the report.
                     if isinstance(report.get("multi_turn"), dict):
                         runtime["multi_turn"] = report["multi_turn"]
+                    # The batch settings the trainer ran with ("Why this plan" reads them).
+                    from app.services.training_epoch_plan_service import trainer_settings_from
+
+                    report_trainer_plan = trainer_settings_from(report.get("trainer_plan"))
+                    if report_trainer_plan:
+                        runtime["trainer_plan"] = report_trainer_plan
                     exp.final_train_loss = _coerce_float(report.get("final_train_loss"))
                     exp.final_eval_loss = _coerce_float(report.get("final_eval_loss"))
 
@@ -1210,6 +1217,48 @@ def read_simulated_metrics_history(output_dir: Path | str | None) -> list[dict]:
     return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
+LIVE_PROGRESS_FILE = "live_progress.json"
+
+
+def write_live_progress(output_dir: Path | str | None, progress: dict) -> None:
+    """Write a real run's latest step / loss (``live_progress.json``) for the ``training_start`` watcher.
+
+    The trainer's own ``metrics.jsonl`` lands only at the end and checkpoints come every ``save_steps``, so
+    the bell sat on "initializing" for most of a real run. The command runner (worker / local runtime) calls
+    this from its wait loop with the last streamed ``SLM_METRIC``. Atomic (temp file + rename); best effort."""
+    if not output_dir:
+        return
+    try:
+        target = Path(output_dir) / LIVE_PROGRESS_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{LIVE_PROGRESS_FILE}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(progress, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
+def clear_live_progress(output_dir: Path | str | None) -> None:
+    """Drop a previous attempt's ``live_progress.json`` before a run (re)starts in the same directory."""
+    if not output_dir:
+        return
+    try:
+        (Path(output_dir) / LIVE_PROGRESS_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def read_live_progress(output_dir: Path | str | None) -> dict:
+    """``{"step", "total_steps", "train_loss", "epoch"}`` a real run last reported (empty when missing / bad)."""
+    if not output_dir:
+        return {}
+    try:
+        data = json.loads((Path(output_dir) / LIVE_PROGRESS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 RUN_METRICS_FILE = "metrics.jsonl"
 _RUN_METRICS_HISTORY_MAX_ROWS = 2000
 
@@ -1267,6 +1316,49 @@ def read_run_metrics_history(output_dir: Path | str | None) -> list[dict]:
     return rows
 
 
+def simulated_run_plan(config: dict | None, train_file: Path | str | None) -> dict | None:
+    """``{"num_epochs", "total_steps", "train_rows"}`` a simulated run plays out: the run ``train.py`` would plan
+    for the prepared train rows (``auto_epochs`` the way train.py reads it, batch, accumulation, a
+    ``max_steps`` cap), counted the way the config-gap scanner counts (``_approx_total_steps``). ``None`` when
+    the train file is missing or empty (the caller keeps the old 100 steps per epoch)."""
+    if not train_file:
+        return None
+    try:
+        with Path(train_file).open(encoding="utf-8") as handle:
+            rows = sum(1 for line in handle if line.strip())
+    except OSError:
+        return None
+    if rows <= 0:
+        return None
+    cfg = dict(config or {})
+
+    def _positive_int(value: object, default: int) -> int:
+        try:
+            number = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return default
+        return number if number > 0 else default
+
+    batch_size = _positive_int(cfg.get("batch_size"), 4)
+    accumulation = _positive_int(cfg.get("gradient_accumulation_steps"), 4)
+    epochs = _positive_int(cfg.get("num_epochs"), 3)
+    auto_epochs = _coerce_bool(cfg.get("auto_epochs"), "num_epochs" not in cfg)
+    if auto_epochs:
+        from app.services.training_epoch_policy import resolve_auto_epochs
+
+        plan = resolve_auto_epochs(train_rows=rows, batch_size=batch_size, gradient_accumulation_steps=accumulation)
+        epochs = int(plan["num_epochs"])
+        accumulation = int(plan["gradient_accumulation_steps"])
+    from app.services.training_config_gap_service import _approx_total_steps
+
+    total_steps = _approx_total_steps(rows, epochs, batch_size, accumulation)
+    cap = cfg.get("max_steps")
+    if isinstance(cap, int) and not isinstance(cap, bool) and 0 < cap < total_steps:
+        epochs = max(1, math.ceil(epochs * cap / total_steps))
+        total_steps = cap
+    return {"num_epochs": epochs, "total_steps": int(total_steps), "train_rows": rows}
+
+
 def _write_simulated_metrics_history(output_dir: Path | None, history: list[dict]) -> None:
     if output_dir is None:
         return
@@ -1303,8 +1395,21 @@ async def _simulate_training_loop(experiment_id: int, config: dict):
                 vibe_interval_steps = max(1, int(effective_vibe.get("interval_steps") or 50))
 
         epochs = config.get("num_epochs", 3)
-        steps_per_epoch = 100
+        steps_per_epoch: float = 100
         total_steps = epochs * steps_per_epoch
+        # The run the real trainer would plan for these rows (``simulated_run_plan``, set at start).
+        planned = config.get("_simulated_plan")
+        if isinstance(planned, dict):
+            try:
+                planned_epochs = max(1, int(planned["num_epochs"]))
+                planned_total = max(1, int(planned["total_steps"]))
+            except (KeyError, TypeError, ValueError):
+                planned_epochs = planned_total = 0
+            if planned_epochs and planned_total:
+                epochs = planned_epochs
+                total_steps = planned_total
+                steps_per_epoch = planned_total / planned_epochs
+        total_steps = int(total_steps)
 
         current_loss = 3.5
         lr = config.get("learning_rate", 2e-4)
@@ -1349,7 +1454,7 @@ async def _simulate_training_loop(experiment_id: int, config: dict):
                     # down cleanly. Resume will re-dispatch this loop with
                     # ``config._resume_from`` set to start_step+1 above.
                     if exp.pause_requested:
-                        epoch_num = max(1, ((step - 1) // steps_per_epoch) + 1)
+                        epoch_num = max(1, int((step - 1) // steps_per_epoch) + 1)
                         await _record_pause_checkpoint(
                             experiment_id=experiment_id,
                             project_id=int(exp.project_id),
@@ -1487,7 +1592,7 @@ async def _simulate_training_loop(experiment_id: int, config: dict):
                     output_dir = Path(exp.output_dir) if exp.output_dir else _experiment_dir(exp.project_id, exp.id)
                     checkpoints_dir = output_dir / "checkpoints"
                     checkpoints_dir.mkdir(parents=True, exist_ok=True)
-                    epoch_num = max(1, ((step - 1) // steps_per_epoch) + 1)
+                    epoch_num = max(1, int((step - 1) // steps_per_epoch) + 1)
                     checkpoint_file = checkpoints_dir / f"checkpoint-step-{step}.json"
                     checkpoint_payload = {
                         "experiment_id": experiment_id,
@@ -2079,11 +2184,23 @@ async def _start_training(
             f"Training data gate failed: {data_gate_report['message']}"
         )
 
+    # A simulated run plays out the run the real trainer would plan for these rows (auto epochs, batch,
+    # accumulation), the same count the config-gap scanner reports, instead of a fixed 100 steps per epoch.
+    runtime_start_config = resolved_config
+    simulated_plan = (
+        simulated_run_plan(resolved_config, train_file) if runtime_id == BUILTIN_SIMULATE_RUNTIME_ID else None
+    )
+    if simulated_plan is not None:
+        epochs = int(simulated_plan["num_epochs"])
+        runtime_start_config = {**resolved_config, "_simulated_plan": simulated_plan}
+
     exp.status = ExperimentStatus.RUNNING
     exp.started_at = datetime.now(timezone.utc)
     exp.completed_at = None
     exp.total_epochs = epochs
-    exp.total_steps = epochs * steps_per_epoch
+    exp.total_steps = (
+        int(simulated_plan["total_steps"]) if simulated_plan is not None else epochs * steps_per_epoch
+    )
     cfg = dict(exp.config or {})
     # A COPY: ``runtime_config`` is mutated below with the runtime's updates
     # (task_id, runtime_kind, …). Storing the same dict object here made the
@@ -2106,7 +2223,7 @@ async def _start_training(
                 project_id=project_id,
                 experiment_id=exp.id,
                 base_model=effective_base_model,
-                config=resolved_config,
+                config=runtime_start_config,
                 output_dir=output_dir,
                 config_path=config_path,
                 prepared_dir=prepared_dir,

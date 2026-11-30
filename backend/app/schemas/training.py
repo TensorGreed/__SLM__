@@ -278,6 +278,15 @@ class TrainingConfig(BaseModel):
         ),
     )
     eval_steps: int = Field(100, ge=1)
+    eval_steps_auto: bool | None = Field(
+        None,
+        description=(
+            "Scale the eval + save cadence to about 10 checks over the steps the trainer plans (only ever "
+            "below the stored eval_steps / save_steps). Set by run create when the request names neither "
+            "eval_steps nor save_steps; an explicit eval_steps / save_steps is kept as given. Unset: the "
+            "stored cadence, as before."
+        ),
+    )
     early_stopping_patience: int = Field(3, ge=1)
     # Phase 7l (all opt-in; unset = today's behaviour, and an unset key is left out of the stored config).
     max_steps: int | None = Field(
@@ -366,10 +375,11 @@ class TrainingConfig(BaseModel):
 
     @model_serializer(mode="wrap")
     def _drop_unset_opt_in_keys(self, handler: Any) -> Any:
-        # The phase 7l keys are stored only when set: a config without them is byte-for-byte what it was.
+        # The phase 7l keys (and ``eval_steps_auto``) are stored only when set: a config without them is
+        # byte-for-byte what it was.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("max_steps", "run_preset", "auto_lift_max_new_tokens"):
+            for key in ("max_steps", "run_preset", "auto_lift_max_new_tokens", "eval_steps_auto"):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data

@@ -89,6 +89,13 @@
     font-weight: 600;
 }
 
+.why-this-plan__source {
+    margin-left: var(--space-sm);
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
 .why-this-plan__provenance--measured {
     background: var(--color-success-bg);
     color: var(--color-success);

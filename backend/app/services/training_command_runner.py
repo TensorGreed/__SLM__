@@ -252,6 +252,9 @@ async def run_training_command(
             await asyncio.gather(publisher_task, return_exceptions=True)
         return {"returncode": None, "skipped": skip_reason, "payload": {}}
 
+    # A previous attempt's live progress (same output dir) must not stand for this one.
+    training_service.clear_live_progress(output_dir)
+
     # Own session/process group so a cancel can signal train.py and
     # everything it spawns (dataloader workers, the shell wrapper).
     process = await asyncio.create_subprocess_shell(
@@ -290,6 +293,24 @@ async def run_training_command(
         last_metric_signature: str | None = None
         # Latest step / total steps, for the time-limit projection.
         progress: dict[str, int | None] = {"step": None, "total": None}
+        # The last streamed metric (step / loss / epoch), written to ``live_progress.json`` from the wait loop
+        # so the ``training_start`` watcher (the bell) tracks a real run between checkpoints.
+        live_metric: dict[str, float | int] = {}
+        live_written: dict[str, str] = {}
+
+        def _flush_live_progress() -> None:
+            if not live_metric:
+                return
+            body = dict(live_metric)
+            if progress["total"]:
+                body["total_steps"] = int(progress["total"])
+            signature = json.dumps(body, sort_keys=True)
+            if live_written.get("signature") == signature:
+                return
+            live_written["signature"] = signature
+            training_service.write_live_progress(
+                output_dir, {**body, "updated_at": datetime.now(timezone.utc).isoformat()},
+            )
         from app.services.training_failure_service import TrainingBarTracker
 
         bar_tracker = TrainingBarTracker()
@@ -316,6 +337,11 @@ async def run_training_command(
             metric = _parse_training_metric_line(text_line, experiment_id)
             if metric is not None and isinstance(metric.get("step"), int):
                 progress["step"] = max(progress["step"] or 0, int(metric["step"]))
+                if int(metric["step"]) >= int(live_metric.get("step") or 0):
+                    live_metric["step"] = int(metric["step"])
+                    for key in ("train_loss", "epoch"):
+                        if metric.get(key) is not None:
+                            live_metric[key] = metric[key]
             if metric is not None:
                 signature = json.dumps(metric, sort_keys=True, ensure_ascii=False)
                 if signature == last_metric_signature:
@@ -427,6 +453,7 @@ async def run_training_command(
             done, _ = await asyncio.wait({wait_task}, timeout=2.0)
             if pending_epoch_plan:
                 await record_epoch_plan(experiment_id, pending_epoch_plan.pop("plan"))
+            _flush_live_progress()
             if done:
                 break
             now_monotonic = time.monotonic()
@@ -461,6 +488,7 @@ async def run_training_command(
         await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
         if pending_epoch_plan:
             await record_epoch_plan(experiment_id, pending_epoch_plan.pop("plan"))
+        _flush_live_progress()
 
         finished_at = datetime.now(timezone.utc)
         monitor_status = await training_service._monitor_external_training(

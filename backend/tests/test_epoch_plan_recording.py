@@ -100,6 +100,25 @@ class RecordEpochPlanTests(unittest.TestCase):
         asyncio.run(record_epoch_plan(exp_id, {"num_epochs": 2.5, "total_steps": 50}))
         self.assertEqual(_totals(exp_id), (3, 50))
 
+    def test_trainer_batch_settings_are_saved_under_runtime(self):
+        # App-fix I: auto epochs forced accumulation to 1 and grad checkpointing resolved off; "Why this plan"
+        # reads what the trainer reported, not the form's 4 x 4 / on.
+        exp_id = _seed_experiment()
+        asyncio.run(record_epoch_plan(exp_id, {
+            "num_epochs": 8, "total_steps": 216, "batch_size": 4, "gradient_accumulation_steps": 1,
+            "gradient_checkpointing": False,
+        }))
+
+        async def read():
+            async with async_session_factory() as db:
+                return (await db.get(Experiment, exp_id)).config
+
+        config = asyncio.run(read())
+        self.assertEqual(config["_runtime"]["trainer_plan"],
+                         {"batch_size": 4, "gradient_accumulation_steps": 1, "gradient_checkpointing": False})
+        self.assertEqual(config["num_epochs"], 3)  # the form value is left alone
+        self.assertEqual(_totals(exp_id), (8, 216))
+
     def test_missing_run_and_empty_plan_are_no_ops(self):
         asyncio.run(record_epoch_plan(10**9, {"num_epochs": 8}))  # never raises
         exp_id = _seed_experiment()

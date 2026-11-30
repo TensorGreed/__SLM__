@@ -557,3 +557,18 @@ export function finalizeRunnerLogs(logs: string[]): string[] {
     if (logs[logs.length - 1] === marker) return logs;
     return [...logs.filter((line) => !PROGRESS_BAR_LINE.test(line)), marker];
 }
+
+/**
+ * The metrics a stopped run shows once its history is fetched (app-fix S7-d). A finished run's history replaces
+ * what streamed live; an empty answer (a real run cancelled before its first checkpoint: the trainer writes
+ * ``metrics.jsonl`` only at the end) keeps the points this run streamed, so Cancel no longer resets the counter
+ * to "— / 8". Points from another run are never kept.
+ */
+export function metricsAfterHistoryFetch(
+  prev: TrainingMetric[],
+  fetched: TrainingMetric[],
+  experimentId: number,
+): TrainingMetric[] {
+  if (fetched.length > 0) return fetched;
+  return prev.filter((metric) => metric.experiment_id === experimentId);
+}

@@ -23,6 +23,11 @@ Covers:
 - Larger cohort sizes raise confidence; identical timings raise it
   further by collapsing ``variability_cv``.
 - Endpoint 400 for malformed payload.
+
+The run's training runtime now prices first (built-in runtimes: simulated →
+no estimate, this server's hardware → $0; ``test_cost_estimate_runtime.py``).
+This file covers the target-profile pricing a runtime that resolves to none of
+them gets, so ``_resolve_runtime_id`` is patched to ``None`` here.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 
 TEST_DB_PATH = Path(__file__).resolve().parent / "phase69_cost_estimator.db"
@@ -100,6 +106,12 @@ class Phase69CostEstimatorTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._client_cm.__exit__(None, None, None)
         cls._cleanup_artifacts()
+
+    def setUp(self):
+        # Target-profile pricing: a runtime that is neither simulated nor a built-in local one.
+        patcher = patch("app.services.cost_estimator_service._resolve_runtime_id", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     # -- helpers ------------------------------------------------------------
 

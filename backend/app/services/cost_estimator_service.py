@@ -20,9 +20,16 @@ Design:
   ``base_seconds_per_step × planned_total_steps × gpu_count`` where
   ``base_seconds_per_step`` is per-target-profile.
 
-- **USD**: ``gpu_hours × hourly_rate``. Hourly rate is sourced from the
-  cloud-burst pricing catalog when the target profile is a server GPU,
-  zero for local CPU / browser targets, and a small heuristic for edge.
+- **USD**: ``gpu_hours × hourly_rate``. The run's training runtime decides
+  first (``resolve_training_runtime_id``, so ``auto`` follows the server's
+  ``TRAINING_BACKEND``): a simulated run (``builtin.simulate``) uses no GPU,
+  so the response says ``simulated: true`` with zero hours / USD / CO2 and
+  the UI hides the estimate; the built-in runtimes that train on this
+  server's own hardware (``builtin.external_celery``,
+  ``builtin.local_process``) cost $0 (``pricing.source: local_hardware``).
+  Otherwise the hourly rate is sourced from the cloud-burst pricing catalog
+  when the target profile is a server GPU, zero for local CPU / browser
+  targets, and a small heuristic for edge.
 
 - **CO2**: ``gpu_hours × gpu_power_kw × grid_intensity_g_per_kwh / 1000``.
   Power draw is per-target-profile; grid intensity is a fixed global
@@ -307,6 +314,25 @@ def _build_cohort(
     return "none", []
 
 
+# -- Runtime pricing -------------------------------------------------------
+
+
+_SIMULATE_RUNTIME_ID = "builtin.simulate"
+# Built-in runtimes that train on this server's own hardware: no per-hour charge.
+_LOCAL_HARDWARE_RUNTIME_IDS = frozenset({"builtin.external_celery", "builtin.local_process"})
+
+
+def _resolve_runtime_id(config: dict[str, Any]) -> str | None:
+    """The run's training runtime (``auto`` = the server default), or ``None`` when it does not resolve."""
+    try:
+        from app.services.training_runtime_service import resolve_training_runtime_id
+
+        runtime_id, _source = resolve_training_runtime_id(config)
+        return runtime_id
+    except Exception:  # noqa: BLE001 - an unknown runtime prices by target profile, as before
+        return None
+
+
 # -- Main entry point ----------------------------------------------------
 
 
@@ -318,6 +344,7 @@ async def estimate_training_cost(
     base_model: str | None = None,
     target_profile_id: str | None = None,
     history_overrides: list[Experiment] | None = None,
+    runtime_id: str | None = None,
 ) -> dict[str, Any]:
     """Estimate cost for a planned training run.
 
@@ -335,8 +362,12 @@ async def estimate_training_cost(
             rate and power draw. Defaults to ``vllm_server``.
         history_overrides: Optional injection point for tests that don't
             want to depend on a populated DB.
+        runtime_id: The run's resolved training runtime. ``None`` resolves it
+            from ``config`` (``training_runtime_id``, ``auto`` = the server
+            default); see the module docstring for how it prices.
     """
     cfg = dict(config or {})
+    resolved_runtime_id = runtime_id if runtime_id is not None else _resolve_runtime_id(cfg)
     planned_mode = _normalize_training_mode(cfg.get("training_mode") or "sft")
     planned_target = _normalize_target_profile(target_profile_id or cfg.get("target_profile_id"))
     resolved_base_model = str(base_model or cfg.get("base_model") or "").strip()
@@ -436,8 +467,16 @@ async def estimate_training_cost(
     if metric_source == "measured" and confidence < _MEASURED_CONFIDENCE_THRESHOLD:
         metric_source = "estimated"
 
-    # 4) USD
-    hourly_rate_usd, pricing_source = _hourly_rate_usd(planned_target)
+    # 4) USD — the runtime first: simulated runs cost nothing, built-in local runtimes run on this
+    # server's own hardware ($0); the target-profile rate applies otherwise.
+    simulated = resolved_runtime_id == _SIMULATE_RUNTIME_ID
+    if simulated:
+        hourly_rate_usd, pricing_source = 0.0, "simulated"
+        gpu_hours = 0.0
+    elif resolved_runtime_id in _LOCAL_HARDWARE_RUNTIME_IDS:
+        hourly_rate_usd, pricing_source = 0.0, "local_hardware"
+    else:
+        hourly_rate_usd, pricing_source = _hourly_rate_usd(planned_target)
     usd = round(gpu_hours * hourly_rate_usd, 4) if hourly_rate_usd > 0 else 0.0
 
     # 5) CO2 (kg)
@@ -447,6 +486,8 @@ async def estimate_training_cost(
     )
 
     return {
+        "runtime_id": resolved_runtime_id,
+        "simulated": simulated,
         "gpu_hours": gpu_hours,
         "usd": usd,
         "co2_kg": co2_kg,

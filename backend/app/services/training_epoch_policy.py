@@ -90,3 +90,40 @@ def resolve_auto_epochs(
         "total_steps": total_steps,
         "reason": reason,
     }
+
+
+# ── Eval / save cadence when the user left it alone (``eval_steps_auto``) ──
+#
+# The stored default is ``eval_steps = save_steps = 100``: a 216-step run (108 rows under auto epochs) got
+# two validation points. When the create request named neither ``eval_steps`` nor ``save_steps`` the run
+# records ``eval_steps_auto: true`` and the trainer checks about ``AUTO_EVAL_CHECKS`` times instead. Both
+# move together (``load_best_model_at_end`` needs every eval step to be a save step, so the best checkpoint
+# stays loadable); the cadence only ever shrinks, so a long run keeps the stored 100. An explicit
+# ``eval_steps`` / ``save_steps`` is always kept.
+AUTO_EVAL_CHECKS = 10
+
+
+def auto_eval_cadence(*, total_steps: int, eval_steps: int, save_steps: int) -> dict[str, Any] | None:
+    """``{"eval_steps", "save_steps", "total_steps"}`` scaled to about ``total_steps / AUTO_EVAL_CHECKS``,
+    or ``None`` when the stored cadence already gives that many checks (or the total is unknown)."""
+    try:
+        total = int(total_steps)
+        current_eval = max(1, int(eval_steps))
+        current_save = max(1, int(save_steps))
+    except (TypeError, ValueError):
+        return None
+    if total <= 0:
+        return None
+    target = max(1, math.ceil(total / AUTO_EVAL_CHECKS))
+    if target >= current_eval and target >= current_save:
+        return None
+    cadence = min(target, current_eval, current_save)
+    return {"eval_steps": cadence, "save_steps": cadence, "total_steps": total}
+
+
+def eval_steps_auto_requested(config: dict[str, Any] | None) -> bool:
+    """True when the run asked for the auto cadence (``eval_steps_auto``; older configs never do)."""
+    value = (config or {}).get("eval_steps_auto")
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return value is True

@@ -4867,6 +4867,25 @@ async def ws_training_status(
         unregister_websocket(experiment_id, websocket)
 
 
+def _mark_eval_cadence_auto(
+    config_payload: dict, provided_config_fields: set[str], profile_defaults_applied: list[str],
+) -> None:
+    """``eval_steps_auto: true`` when nobody chose the cadence: the request names neither ``eval_steps`` nor
+    ``save_steps`` and no domain profile default set them. The trainer then checks about 10 times over the
+    run it plans (``training_epoch_policy.auto_eval_cadence``). A request that names ``eval_steps_auto``
+    keeps its value (the Train form sends it after a prefill from an auto-cadence run); ``false`` is dropped
+    so the stored config stays as before."""
+    if "eval_steps_auto" in provided_config_fields:
+        if config_payload.get("eval_steps_auto") is not True:
+            config_payload.pop("eval_steps_auto", None)
+        return
+    chosen = {"eval_steps", "save_steps"}
+    if chosen & set(provided_config_fields) or chosen & set(profile_defaults_applied):
+        config_payload.pop("eval_steps_auto", None)
+        return
+    config_payload["eval_steps_auto"] = True
+
+
 @router.post("/experiments", response_model=ExperimentResponse, status_code=201)
 async def create(
     project_id: int,
@@ -4887,6 +4906,7 @@ async def create(
             profile_training_defaults=profile_training_defaults,
             fallback_training_mode=data.config.training_mode,
         )
+        _mark_eval_cadence_auto(config_payload, provided_config_fields, profile_defaults_applied)
         # Documents-only projects continue-pretrain unless the caller chose
         # a mode; CPT defaults fill whatever the caller didn't set.
         from app.services.continued_pretraining_policy import (
@@ -5540,6 +5560,7 @@ async def _spawn_training_watcher_job(
     training use the existing /experiments/{id}/cancel surface.
     """
     import asyncio
+    import math
     import time
 
     from app.database import async_session_factory
@@ -5592,7 +5613,7 @@ async def _spawn_training_watcher_job(
             # A simulate run streams a step per tick but checkpoints every
             # save_steps; its progress file keeps the bell level with the Train
             # page. Real runs have no such file (empty list) -> unchanged.
-            from app.services.training_service import read_simulated_metrics_history
+            from app.services.training_service import read_live_progress, read_simulated_metrics_history
 
             sim_history = read_simulated_metrics_history(run_output_dir)
             if sim_history:
@@ -5605,6 +5626,23 @@ async def _spawn_training_watcher_job(
                 if latest_ckpt and latest_ckpt.train_loss is not None
                 else final_loss
             )
+            # A real run's command runner writes its last streamed step / loss (``live_progress.json``), so
+            # the bell tracks it between checkpoints instead of sitting on "initializing".
+            live = read_live_progress(run_output_dir) if seed_runs is None else {}
+            try:
+                live_step = int(live.get("step") or 0)
+            except (TypeError, ValueError):
+                live_step = 0
+            if live_step > current_step:
+                current_step = live_step
+                live_loss = live.get("train_loss")
+                if isinstance(live_loss, (int, float)) and not isinstance(live_loss, bool) and math.isfinite(live_loss):
+                    ckpt_loss = float(live_loss)
+            if total_steps <= 0:
+                try:
+                    total_steps = max(0, int(live.get("total_steps") or 0))
+                except (TypeError, ValueError):
+                    total_steps = 0
             elapsed = int(time.monotonic() - started)
             # Build progress fraction + message.
             if seed_runs is not None:

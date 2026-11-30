@@ -50,6 +50,9 @@ interface CostEstimate {
     };
     pricing: { hourly_rate_usd: number; source: string };
     co2: { power_kw: number; grid_intensity_g_per_kwh: number; intensity_source: string };
+    /** The run's resolved training runtime; ``simulated`` hides the estimate (no GPU used). */
+    runtime_id?: string | null;
+    simulated?: boolean;
 }
 
 interface ManifestDump {
@@ -180,17 +183,40 @@ export default function WhyThisPlanPanel({
     }, [warmStart]);
 
     const memoryBudget = useMemo(() => {
-        const batchSize = Number(config['batch_size'] ?? 0);
-        const grad = Number(config['gradient_accumulation_steps'] ?? 0);
-        const seq = Number(config['max_seq_length'] ?? 0);
-        const useLora = Boolean(config['use_lora']);
-        const gradCheckpoint = Boolean(config['gradient_checkpointing']);
+        // What the trainer reported it ran with (``_runtime.trainer_plan``, from its ``epoch_plan`` event
+        // and end-of-run report) wins over the form: auto epochs forces accumulation to 1 and
+        // ``gradient_checkpointing: "auto"`` resolves at load time.
+        const runtime = config['_runtime'];
+        const rawPlan =
+            runtime && typeof runtime === 'object'
+                ? (runtime as Record<string, unknown>)['trainer_plan']
+                : null;
+        const trainerPlan =
+            rawPlan && typeof rawPlan === 'object' ? (rawPlan as Record<string, unknown>) : {};
+        const positive = (value: unknown): number | null => {
+            const n = Number(value ?? 0);
+            return Number.isFinite(n) && n > 0 ? n : null;
+        };
+        const reportedBatch = positive(trainerPlan['batch_size']);
+        const reportedAccum = positive(trainerPlan['gradient_accumulation_steps']);
+        const reportedCheckpoint = trainerPlan['gradient_checkpointing'];
+        const formCheckpoint = config['gradient_checkpointing'];
+        let gradCheckpoint: string;
+        if (typeof reportedCheckpoint === 'boolean') {
+            gradCheckpoint = reportedCheckpoint ? 'on' : 'off';
+        } else if (formCheckpoint === undefined || formCheckpoint === null || formCheckpoint === 'auto') {
+            gradCheckpoint = 'auto';
+        } else {
+            gradCheckpoint = formCheckpoint === false || formCheckpoint === 'false' ? 'off' : 'on';
+        }
         return {
-            batchSize: Number.isFinite(batchSize) && batchSize > 0 ? batchSize : null,
-            gradAccum: Number.isFinite(grad) && grad > 0 ? grad : null,
-            maxSeq: Number.isFinite(seq) && seq > 0 ? seq : null,
-            useLora,
+            batchSize: reportedBatch ?? positive(config['batch_size']),
+            gradAccum: reportedAccum ?? positive(config['gradient_accumulation_steps']),
+            maxSeq: positive(config['max_seq_length']),
+            useLora: Boolean(config['use_lora']),
             gradCheckpoint,
+            fromTrainer:
+                reportedBatch !== null || reportedAccum !== null || typeof reportedCheckpoint === 'boolean',
         };
     }, [config]);
 
@@ -288,7 +314,12 @@ export default function WhyThisPlanPanel({
                 </section>
 
                 <section className="why-this-plan__section" aria-label="Memory budget">
-                    <div className="why-this-plan__section-title">Memory budget</div>
+                    <div className="why-this-plan__section-title">
+                        Memory budget
+                        <span className="why-this-plan__source">
+                            {memoryBudget.fromTrainer ? 'as trained' : 'from the form'}
+                        </span>
+                    </div>
                     <ul className="why-this-plan__kv">
                         <li>
                             <span>Batch × accum</span>
@@ -307,7 +338,7 @@ export default function WhyThisPlanPanel({
                         </li>
                         <li>
                             <span>Grad checkpoint</span>
-                            <strong>{memoryBudget.gradCheckpoint ? 'on' : 'off'}</strong>
+                            <strong>{memoryBudget.gradCheckpoint}</strong>
                         </li>
                     </ul>
                 </section>
@@ -315,7 +346,7 @@ export default function WhyThisPlanPanel({
                 <section className="why-this-plan__section" aria-label="Projected cost">
                     <div className="why-this-plan__section-title">
                         Projected cost
-                        {estimate && (
+                        {estimate && !estimate.simulated && (
                             <span
                                 className={`why-this-plan__provenance why-this-plan__provenance--${estimate.provenance}`}
                                 title={
@@ -331,7 +362,10 @@ export default function WhyThisPlanPanel({
                     {estimateError && !estimateLoading && (
                         <div className="why-this-plan__error">{estimateError}</div>
                     )}
-                    {estimate && (
+                    {estimate?.simulated && (
+                        <div data-testid="why-this-plan-simulated">Simulated: no GPU used</div>
+                    )}
+                    {estimate && !estimate.simulated && (
                         <ul className="why-this-plan__kv why-this-plan__kv--cost">
                             <li>
                                 <span>GPU hours</span>
@@ -339,7 +373,11 @@ export default function WhyThisPlanPanel({
                             </li>
                             <li>
                                 <span>USD</span>
-                                <strong>${formatNumber(estimate.usd, 2)}</strong>
+                                <strong>
+                                    {estimate.pricing.source === 'local_hardware'
+                                        ? '$0 · local hardware'
+                                        : `$${formatNumber(estimate.usd, 2)}`}
+                                </strong>
                             </li>
                             <li>
                                 <span>CO₂</span>
@@ -360,8 +398,9 @@ export default function WhyThisPlanPanel({
                             <li className="why-this-plan__kv-meta">
                                 <span>Pricing</span>
                                 <strong>
-                                    ${formatNumber(estimate.pricing.hourly_rate_usd, 2)}/h ·{' '}
-                                    {estimate.pricing.source}
+                                    {estimate.pricing.source === 'local_hardware'
+                                        ? 'Runs on this server: no hourly charge'
+                                        : `$${formatNumber(estimate.pricing.hourly_rate_usd, 2)}/h · ${estimate.pricing.source}`}
                                 </strong>
                             </li>
                         </ul>

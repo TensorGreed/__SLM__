@@ -42,6 +42,9 @@ def _signal_by_id(body: dict, signal_id: str) -> dict | None:
     return None
 
 
+
+EXPLICIT_CADENCE = {"eval_steps": 100}
+
 class TrainingConfigGapPatchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -67,6 +70,8 @@ class TrainingConfigGapPatchTests(unittest.TestCase):
         labelled_rows: int,
         base_model: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
     ) -> int:
+        # An explicit eval cadence (the stored 100): left untouched, the trainer scales it to the run
+        # (``eval_steps_auto``) and the eval-cadence signal reads ok, so there would be nothing to patch.
         resp = self.client.post(
             "/api/projects",
             json={"name": f"tcg-patch-{uuid.uuid4().hex[:8]}"},
@@ -80,6 +85,7 @@ class TrainingConfigGapPatchTests(unittest.TestCase):
                 proj = await db.get(Project, pid)
                 proj.selected_recipe = {"recipe_id": recipe_id}
                 proj.base_model_name = base_model
+                proj.runtime_config = {"training_config_overrides": dict(EXPLICIT_CADENCE)}
                 if labelled_rows > 0:
                     db.add(Dataset(
                         project_id=pid,
@@ -128,7 +134,7 @@ class TrainingConfigGapPatchTests(unittest.TestCase):
         ov = self.client.get(
             f"/api/projects/{pid}/training-config-gaps/overrides"
         ).json()
-        self.assertEqual(ov["overrides"], {})
+        self.assertEqual(ov["overrides"], EXPLICIT_CADENCE)
 
     def test_apply_persists_override_and_signal_flips_to_ok(self):
         pid = self._make_project(
@@ -215,6 +221,7 @@ class TrainingConfigGapPatchTests(unittest.TestCase):
                 proj.runtime_config = {
                     "rag_first": True,
                     "auto_rag": {"enabled": False},
+                    "training_config_overrides": dict(EXPLICIT_CADENCE),
                 }
                 await db.commit()
         asyncio.run(_seed())

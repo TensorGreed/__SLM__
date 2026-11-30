@@ -137,9 +137,13 @@ export default function TrainingModelEssentialsSection({
     keepAutoEpochs,
     setKeepAutoEpochs,
     autoEpochsOnRef,
+    keepAutoEvalCadenceRef,
     touchedConfig,
     setTouchedConfig,
   } = form;
+  // App-fix S7-e: neither step count chosen -> the trainer checks about 10 times over the run it plans.
+  const autoEvalCadence = (useProfileDefaults || keepAutoEvalCadenceRef.current)
+    && !touchedConfig.eval_steps && !touchedConfig.save_steps;
 
   return (
         <div>
@@ -740,6 +744,11 @@ export default function TrainingModelEssentialsSection({
                       setTouchedConfig((prev) => ({ ...prev, eval_steps: true }));
                     }}
                   />
+                  {autoEvalCadence && (
+                    <p className="form-hint" data-testid="eval-cadence-auto-hint">
+                      Auto: about 10 checks over the run (never less often than this) unless you change it.
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="training-grid-2">

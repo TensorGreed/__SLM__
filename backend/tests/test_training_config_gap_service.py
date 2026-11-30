@@ -64,6 +64,7 @@ class TrainingConfigGapTests(unittest.TestCase):
         *,
         recipe_id: str | None = None,
         base_model: str | None = None,
+        explicit_eval_steps: int | None = None,
     ) -> int:
         resp = self.client.post(
             "/api/projects",
@@ -80,8 +81,10 @@ class TrainingConfigGapTests(unittest.TestCase):
                     proj.selected_recipe = {"recipe_id": recipe_id}
                 if base_model is not None:
                     proj.base_model_name = base_model
+                if explicit_eval_steps is not None:
+                    proj.runtime_config = {"training_config_overrides": {"eval_steps": explicit_eval_steps}}
                 await db.commit()
-        if recipe_id is not None or base_model is not None:
+        if recipe_id is not None or base_model is not None or explicit_eval_steps is not None:
             asyncio.run(_set())
         return pid
 
@@ -167,12 +170,13 @@ class TrainingConfigGapTests(unittest.TestCase):
         self.assertEqual(sig["severity"], "ok")
 
     def test_tiny_dataset_makes_eval_cadence_fire(self):
-        """20 rows × 3 epochs ÷ (4 × 4) = 3 total steps; eval_steps=100
+        """20 rows under auto epochs = 20 total steps; an explicit eval_steps=100
         means 0 eval observations. Should be at least warn (block for 0
         / ≤1 observations)."""
         pid = self._create_project(
             recipe_id="recipe.classification.sentiment",
             base_model="HuggingFaceTB/SmolLM2-135M-Instruct",
+            explicit_eval_steps=100,
         )
         self._seed_labelled_rows(pid, 20)
         body = self.client.get(
@@ -187,6 +191,26 @@ class TrainingConfigGapTests(unittest.TestCase):
         action = sig["suggested_action"]
         self.assertEqual(action["target"], "training-config")
         self.assertIn("recommended_eval_steps", action["params"])
+
+    def test_default_cadence_is_scaled_to_the_run(self):
+        """App-fix S7-e: nobody set eval_steps, so the trainer checks about 10 times over the run
+        (``eval_steps_auto``); the scanner reads the same cadence and does not warn."""
+        pid = self._create_project(
+            recipe_id="recipe.classification.sentiment",
+            base_model="HuggingFaceTB/SmolLM2-135M-Instruct",
+        )
+        self._seed_labelled_rows(pid, 108)
+        body = self.client.get(
+            f"/api/projects/{pid}/training-config-gaps"
+        ).json()
+        sig = _signal_by_id(body, "training_config.eval_cadence_too_sparse")
+        assert sig is not None
+        self.assertEqual(sig["severity"], "ok")
+        # 108 rows, auto epochs: 8 epochs x 27 steps = 216 steps -> every 22 steps, 9 checks.
+        self.assertEqual(sig["context"]["total_steps"], 216)
+        self.assertEqual(sig["context"]["eval_steps"], 22)
+        self.assertTrue(sig["context"]["eval_steps_auto"])
+        self.assertGreaterEqual(sig["context"]["eval_observations"], 3)
 
     def test_large_dataset_eval_cadence_is_ok(self):
         """50000 rows × 3 epochs ÷ (4 × 4) = 9375 steps ÷ eval_steps 100

@@ -93,6 +93,10 @@ export function useTrainingConfigForm() {
   // window event whose handlers hold an old render's closure). On while the defaults switch is on and epochs
   // is untouched; a fill sets it from its config; an epochs edit or the switch turned off clears it.
   const autoEpochsOnRef = useRef(true);
+  // App-fix S7-e: a fill from a run whose eval / save cadence nobody chose (``eval_steps_auto``) keeps it that way
+  // until the user edits either field: the create body then leaves both out and the trainer scales the cadence
+  // to the run (about 10 checks). Tracked synchronously, like ``autoEpochsOnRef``.
+  const keepAutoEvalCadenceRef = useRef(false);
 
   return {
     baseModel,
@@ -202,6 +206,7 @@ export function useTrainingConfigForm() {
     keepAutoEpochs,
     setKeepAutoEpochs,
     autoEpochsOnRef,
+    keepAutoEvalCadenceRef,
   };
 }
 

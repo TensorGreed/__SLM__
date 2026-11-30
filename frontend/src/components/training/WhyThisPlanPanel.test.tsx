@@ -257,4 +257,49 @@ describe('WhyThisPlanPanel', () => {
         await waitFor(() => expect(apiMock.get).toHaveBeenCalled());
         expect(await screen.findByText(/Starting weights:/i)).toBeInTheDocument();
     });
+    it('shows the batch settings the trainer reported over the form values (app-fix I)', async () => {
+        apiMock.post.mockResolvedValueOnce({ data: ESTIMATED_COST });
+        const exp = {
+            ...EXPERIMENT,
+            config: {
+                ...EXPERIMENT.config,
+                gradient_checkpointing: 'auto',
+                _runtime: {
+                    trainer_plan: { batch_size: 4, gradient_accumulation_steps: 1, gradient_checkpointing: false },
+                },
+            },
+        };
+        render(<WhyThisPlanPanel projectId={5} experiment={exp} />);
+        await waitFor(() => expect(apiMock.post).toHaveBeenCalled());
+        expect(screen.getByText('4 × 1')).toBeInTheDocument();
+        expect(screen.queryByText('4 × 4')).not.toBeInTheDocument();
+        expect(screen.getByText('off')).toBeInTheDocument();
+        expect(screen.getByText('as trained')).toBeInTheDocument();
+    });
+
+    it('says "auto" for grad checkpointing before the trainer reports (app-fix I)', async () => {
+        apiMock.post.mockResolvedValueOnce({ data: ESTIMATED_COST });
+        const exp = { ...EXPERIMENT, config: { ...EXPERIMENT.config, gradient_checkpointing: 'auto' } };
+        render(<WhyThisPlanPanel projectId={5} experiment={exp} />);
+        await waitFor(() => expect(apiMock.post).toHaveBeenCalled());
+        expect(screen.getByText('auto')).toBeInTheDocument();
+        expect(screen.getByText('from the form')).toBeInTheDocument();
+    });
+
+    it('hides the cost for a simulated run and prices local runs at $0 (app-fix A + B)', async () => {
+        apiMock.post.mockResolvedValueOnce({
+            data: { ...ESTIMATED_COST, gpu_hours: 0, usd: 0, co2_kg: 0, runtime_id: 'builtin.simulate', simulated: true },
+        });
+        const { unmount } = render(<WhyThisPlanPanel projectId={5} experiment={EXPERIMENT} />);
+        expect(await screen.findByText('Simulated: no GPU used')).toBeInTheDocument();
+        expect(screen.queryByText('USD')).not.toBeInTheDocument();
+        expect(screen.queryByText('estimated')).not.toBeInTheDocument();
+        unmount();
+
+        apiMock.post.mockResolvedValueOnce({
+            data: { ...ESTIMATED_COST, usd: 0, pricing: { hourly_rate_usd: 0, source: 'local_hardware' }, simulated: false },
+        });
+        render(<WhyThisPlanPanel projectId={5} experiment={EXPERIMENT} />);
+        expect(await screen.findByText('$0 · local hardware')).toBeInTheDocument();
+    });
 });

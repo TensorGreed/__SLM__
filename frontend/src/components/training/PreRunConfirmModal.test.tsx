@@ -153,4 +153,44 @@ describe('PreRunConfirmModal', () => {
         expect(screen.queryByText('GPU hours')).not.toBeInTheDocument();
         expect(apiMock.post).not.toHaveBeenCalled();
     });
+    it('hides the estimate when an "auto" runtime resolves to the simulated one (app-fix A)', async () => {
+        apiMock.post.mockResolvedValueOnce({
+            data: { ...ESTIMATED_COST, gpu_hours: 0, usd: 0, co2_kg: 0, runtime_id: 'builtin.simulate', simulated: true },
+        });
+        render(
+            <PreRunConfirmModal
+                projectId={5}
+                config={{ training_runtime_id: 'auto' }}
+                onConfirm={() => undefined}
+                onCancel={() => undefined}
+            />,
+        );
+        expect(await screen.findByText('Simulated: no GPU used')).toBeInTheDocument();
+        expect(screen.queryByText('GPU hours')).not.toBeInTheDocument();
+        expect(screen.queryByText('USD')).not.toBeInTheDocument();
+    });
+
+    it('prices a run on this server as $0 on local hardware (app-fix B)', async () => {
+        apiMock.post.mockResolvedValueOnce({
+            data: {
+                ...ESTIMATED_COST,
+                usd: 0,
+                pricing: { hourly_rate_usd: 0, source: 'local_hardware' },
+                runtime_id: 'builtin.external_celery',
+                simulated: false,
+            },
+        });
+        render(
+            <PreRunConfirmModal
+                projectId={5}
+                config={{ training_runtime_id: 'auto' }}
+                onConfirm={() => undefined}
+                onCancel={() => undefined}
+            />,
+        );
+        expect(await screen.findByText('$0 · local hardware')).toBeInTheDocument();
+        expect(screen.getByText('Runs on this server: no hourly charge')).toBeInTheDocument();
+        expect(screen.getByText('GPU hours')).toBeInTheDocument();
+        expect(screen.queryByText('Simulated: no GPU used')).not.toBeInTheDocument();
+    });
 });

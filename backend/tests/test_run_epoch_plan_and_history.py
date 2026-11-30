@@ -78,6 +78,13 @@ class EpochPlanTests(unittest.TestCase):
         self.assertEqual(_epoch_plan_event(capped, SimpleNamespace(max_steps=50, num_train_epochs=2)),
                          {"num_epochs": 2, "total_steps": 50})
         self.assertEqual(_epoch_plan_event(SimpleNamespace(), SimpleNamespace()), {})
+        # App-fix I: the batch settings the trainer runs with ride along (TrainingArguments names).
+        trained = SimpleNamespace(num_train_epochs=8.0, max_steps=-1, per_device_train_batch_size=4,
+                                  gradient_accumulation_steps=1, gradient_checkpointing=False)
+        self.assertEqual(_epoch_plan_event(trained, SimpleNamespace(max_steps=216)), {
+            "num_epochs": 8, "total_steps": 216, "batch_size": 4, "gradient_accumulation_steps": 1,
+            "gradient_checkpointing": False,
+        })
 
     def test_event_is_sanitised_and_logged(self):
         self.assertEqual(epoch_plan_from_event({"event": "epoch_plan", "num_epochs": 8, "total_steps": 216}),
@@ -89,6 +96,13 @@ class EpochPlanTests(unittest.TestCase):
         self.assertEqual(epoch_plan_log_line({"num_epochs": 8, "total_steps": 216}),
                          "[event] training plan: 8 epochs, 216 optimizer steps")
         self.assertEqual(epoch_plan_log_line({}), "")
+        plan = epoch_plan_from_event({"num_epochs": 8, "batch_size": 4, "gradient_accumulation_steps": 1,
+                                      "gradient_checkpointing": True, "junk": 1})
+        self.assertEqual(plan, {"num_epochs": 8, "batch_size": 4, "gradient_accumulation_steps": 1,
+                                "gradient_checkpointing": True})
+        self.assertEqual(epoch_plan_from_event({"batch_size": 0, "gradient_checkpointing": "yes"}), {})
+        self.assertEqual(epoch_plan_log_line(plan),
+                         "[event] training plan: 8 epochs, batch 4 x 1 accumulation, grad checkpointing on")
 
 
 if __name__ == "__main__":

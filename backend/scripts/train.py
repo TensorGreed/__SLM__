@@ -115,7 +115,28 @@ def _epoch_plan_event(args: Any, state: Any) -> dict[str, Any]:
     total_steps = getattr(state, "max_steps", None)
     if isinstance(total_steps, int) and total_steps > 0:
         plan["total_steps"] = total_steps
+    plan.update(_trainer_settings(args))
     return plan
+
+
+def _trainer_settings(args: Any) -> dict[str, Any]:
+    """The batch settings the trainer actually runs with, read from its ``TrainingArguments``.
+
+    ``auto_epochs`` can force gradient accumulation to 1, the micro-batch plan can shrink the batch, and
+    ``gradient_checkpointing: "auto"`` resolves at load time, so the run's form values can differ. The
+    Train page's "Why this plan" reads these (``batch_size``, ``gradient_accumulation_steps``,
+    ``gradient_checkpointing``). Missing / non-positive values are left out."""
+    settings_out: dict[str, Any] = {}
+    batch = getattr(args, "per_device_train_batch_size", None)
+    if isinstance(batch, int) and not isinstance(batch, bool) and batch > 0:
+        settings_out["batch_size"] = batch
+    accum = getattr(args, "gradient_accumulation_steps", None)
+    if isinstance(accum, int) and not isinstance(accum, bool) and accum > 0:
+        settings_out["gradient_accumulation_steps"] = accum
+    checkpointing = getattr(args, "gradient_checkpointing", None)
+    if isinstance(checkpointing, bool):
+        settings_out["gradient_checkpointing"] = checkpointing
+    return settings_out
 
 
 def resolve_max_steps(config: dict[str, Any]) -> int | None:
@@ -2198,6 +2219,13 @@ def _run_training_attempt(
     warmup_ratio = _coerce_float(config.get("warmup_ratio"), 0.03, minimum=0.0)
     save_steps = _coerce_int(config.get("save_steps"), 100, minimum=1)
     eval_steps = _coerce_int(config.get("eval_steps"), 100, minimum=1)
+    from app.services.training_epoch_policy import (
+        AUTO_EVAL_CHECKS,
+        auto_eval_cadence,
+        eval_steps_auto_requested,
+    )
+
+    auto_eval_cadence_on = eval_steps_auto_requested(config)
     lr_scheduler = str(config.get("lr_scheduler", "cosine"))
     optimizer = str(config.get("optimizer", "adamw_torch"))
     seed = _coerce_int(config.get("seed"), args.seed, minimum=0)
@@ -3053,6 +3081,24 @@ def _run_training_attempt(
                 print(f"{TRAINING_METRIC_PREFIX}{json.dumps(metric, ensure_ascii=False)}", flush=True)
 
         def on_train_begin(self, args, state, control, **kwargs):  # noqa: ANN001, ANN201
+            # ``eval_steps_auto`` (the user set neither eval_steps nor save_steps): check about 10 times over
+            # the run the trainer actually plans, not every stored 100 steps (2 checks on a 216-step run).
+            # HF reads the cadence from ``state`` (``compute_steps`` ran before this callback).
+            if auto_eval_cadence_on and has_eval_records:
+                cadence = auto_eval_cadence(
+                    total_steps=getattr(state, "max_steps", 0) or 0,
+                    eval_steps=getattr(state, "eval_steps", None) or eval_steps,
+                    save_steps=getattr(state, "save_steps", None) or save_steps,
+                )
+                if cadence is not None and hasattr(state, "eval_steps") and hasattr(state, "save_steps"):
+                    state.eval_steps = cadence["eval_steps"]
+                    state.save_steps = cadence["save_steps"]
+                    runtime_environment["eval_cadence"] = {**cadence, "source": "eval_steps_auto"}
+                    print(
+                        f"Auto eval cadence: validation + checkpoint every {cadence['eval_steps']} steps "
+                        f"(about {AUTO_EVAL_CHECKS} checks over {cadence['total_steps']} steps).",
+                        flush=True,
+                    )
             # The plan the trainer actually runs: ``auto_epochs`` (and a step cap) can differ from the
             # form's ``num_epochs``, so the Train page's "epoch N / total" reads its total from here.
             plan = _epoch_plan_event(args, state)
@@ -4446,6 +4492,8 @@ def _run_training_attempt(
         "retry_history": list(retry_history),
         "resume_from_checkpoint": str(resume_checkpoint) if resume_checkpoint is not None else None,
         "runtime_environment": runtime_environment,
+        # What the trainer ran with (batch / accumulation / grad checkpointing), for "Why this plan".
+        "trainer_plan": _trainer_settings(getattr(trainer, "args", None)),
         "multi_turn": multi_turn_report,
         "reproducibility": reproducibility_block(
             seed=seed, determinism=determinism, train_file=train_file, val_file=val_file, model_dir=model_dir,

@@ -56,6 +56,7 @@ class CoachTrainingConfigGapsRollupTests(unittest.TestCase):
         recipe_id: str | None,
         base_model: str | None = None,
         labelled_rows: int = 0,
+        explicit_eval_steps: int | None = None,
     ) -> int:
         resp = self.client.post(
             "/api/projects",
@@ -72,6 +73,8 @@ class CoachTrainingConfigGapsRollupTests(unittest.TestCase):
                     proj.selected_recipe = {"recipe_id": recipe_id}
                 if base_model is not None:
                     proj.base_model_name = base_model
+                if explicit_eval_steps is not None:
+                    proj.runtime_config = {"training_config_overrides": {"eval_steps": explicit_eval_steps}}
                 if labelled_rows > 0:
                     db.add(Dataset(
                         project_id=pid,
@@ -95,12 +98,13 @@ class CoachTrainingConfigGapsRollupTests(unittest.TestCase):
         return list(body) if isinstance(body, list) else []
 
     def test_rollup_fires_when_gap_scanner_warns(self):
-        # Tiny dataset on classification → eval cadence + epochs both
-        # fire warn/block at default config. Expect the roll-up card.
+        # Tiny dataset on classification with an explicit eval cadence of 100 → the eval-cadence signal
+        # fires warn/block (left at its default the trainer scales it to the run). Expect the roll-up card.
         pid = self._make_project(
             recipe_id="recipe.classification.sentiment",
             base_model="HuggingFaceTB/SmolLM2-135M-Instruct",
             labelled_rows=20,
+            explicit_eval_steps=100,
         )
         suggestions = self._coach_training(pid)
         rollups = [

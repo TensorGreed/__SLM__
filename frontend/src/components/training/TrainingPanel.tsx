@@ -80,6 +80,7 @@ import {
   hoursFromSeconds,
   timeLimitSecondsFromHours,
   finalizeRunnerLogs,
+  metricsAfterHistoryFetch,
 } from './trainingPanelUtils';
 
 
@@ -319,6 +320,7 @@ export default function TrainingPanel({
     keepAutoEpochs,
     setKeepAutoEpochs,
     autoEpochsOnRef,
+    keepAutoEvalCadenceRef,
   } = configForm;
   const [effectivePreview, setEffectivePreview] = useState<TrainingEffectiveConfigResponse | null>(null);
   const [effectivePreviewLoading, setEffectivePreviewLoading] = useState(false);
@@ -445,8 +447,10 @@ export default function TrainingPanel({
     }
     if (includeField('max_seq_length')) config.max_seq_length = maxSeqLength;
     if (includeField('optimizer')) config.optimizer = optimizer;
-    if (includeField('save_steps')) config.save_steps = saveSteps;
-    if (includeField('eval_steps')) config.eval_steps = evalSteps;
+    const autoEvalCadenceOn = !opts?.allFields && keepAutoEvalCadenceRef.current
+      && !touchedConfig.save_steps && !touchedConfig.eval_steps;
+    if (includeField('save_steps') && !autoEvalCadenceOn) config.save_steps = saveSteps;
+    if (includeField('eval_steps') && !autoEvalCadenceOn) config.eval_steps = evalSteps;
     // An explicit per-run time limit is always sent; blank keeps the server's.
     const limitSeconds = timeLimitSecondsFromHours(timeLimitHours);
     if (typeof limitSeconds === 'number') config.external_timeout_seconds = limitSeconds;
@@ -658,11 +662,19 @@ export default function TrainingPanel({
     else autoOn = autoEpochsOnRef.current;
     autoEpochsOnRef.current = autoOn;
     setKeepAutoEpochs(autoOn);
+    // App-fix S7-e: the eval / save cadence, read the same way (``eval_steps_auto`` when named; a config that
+    // names either step count chose it; one naming neither leaves it as it was).
+    let autoEvalCadence: boolean;
+    if (has('eval_steps_auto')) autoEvalCadence = parseBoolean(config.eval_steps_auto, false);
+    else if (has('eval_steps') || has('save_steps')) autoEvalCadence = false;
+    else autoEvalCadence = keepAutoEvalCadenceRef.current;
+    keepAutoEvalCadenceRef.current = autoEvalCadence;
     setUseProfileDefaults(false);
     setTouchedConfig((prev) => {
       const next = { ...prev };
       (Object.keys(next) as ConfigFieldKey[]).forEach((key) => {
         if (autoOn && (key === 'num_epochs' || key === 'gradient_accumulation_steps')) return;
+        if (autoEvalCadence && (key === 'eval_steps' || key === 'save_steps')) return;
         if (Object.prototype.hasOwnProperty.call(config, key)) {
           next[key] = true;
         }
@@ -1410,6 +1422,7 @@ export default function TrainingPanel({
     setUseProfileDefaults(true);
     setKeepAutoEpochs(false);
     autoEpochsOnRef.current = true;
+    keepAutoEvalCadenceRef.current = false;
     setTouchedConfig(untouchedConfig());
     setEffectivePreview(null);
     setEffectivePreviewError('');
@@ -1521,15 +1534,15 @@ export default function TrainingPanel({
         const rows: TrainingMetric[] = history.length > 0
           ? history
           : Array.isArray(res.data?.checkpoints) ? res.data.checkpoints : [];
-        setMetrics(
-          rows.map((row) => ({
-            experiment_id: experimentId,
-            epoch: row.epoch,
-            step: row.step,
-            train_loss: row.train_loss,
-            eval_loss: row.eval_loss,
-          })),
-        );
+        const fetched = rows.map((row) => ({
+          experiment_id: experimentId,
+          epoch: row.epoch,
+          step: row.step,
+          train_loss: row.train_loss,
+          eval_loss: row.eval_loss,
+        }));
+        // Nothing saved yet (a real run cancelled early): keep what this run streamed live.
+        setMetrics((prev) => metricsAfterHistoryFetch(prev, fetched, experimentId));
       })
       .catch(() => undefined);
     return () => {
@@ -1791,7 +1804,10 @@ export default function TrainingPanel({
     const saved = savedOverridesRef.current?.projectId === projectId ? savedOverridesRef.current.overrides : {};
     const savedNamesModel = typeof saved.base_model === 'string' && !!saved.base_model.trim();
     if (latest?.config) {
-      applySuggestedConfig({ ...(latest.config as Record<string, unknown>), ...saved });
+      const merged: Record<string, unknown> = { ...(latest.config as Record<string, unknown>), ...saved };
+      // A saved eval / save cadence override is a choice: it ends the latest run's auto cadence.
+      if ('eval_steps' in saved || 'save_steps' in saved) merged.eval_steps_auto = false;
+      applySuggestedConfig(merged);
       if (latest.base_model && !savedNamesModel) setBaseModel(latest.base_model);
     } else {
       if (Object.keys(saved).length > 0) applySuggestedConfig(saved);

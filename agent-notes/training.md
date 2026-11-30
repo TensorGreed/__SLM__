@@ -383,7 +383,7 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 ## Simulated-run UI fixes (2026-11-23)
 
 - Simulate runtime writes every streamed point to `<output_dir>/simulated_metrics_history.json` (every 10 steps + at the end); `GET .../runs/{id}/checkpoints` returns it as `metrics_history` and a finished run's chart prefers it over the sparse checkpoint rows (real runs: `metrics.jsonl` since phase 7i, below).
-- The `training_start` watcher takes `max(latest checkpoint step, last history step)`, so the bell tracks the Train page for simulate runs (real runs unchanged).
+- The `training_start` watcher takes `max(latest checkpoint step, last history step)`, so the bell tracks the Train page for simulate runs (real runs: `live_progress.json`, app-fix slice 2 below).
 - Preflight skips the "bitsandbytes is not installed" warning when the runtime is `builtin.simulate`; the launch confirm shows "Simulated: no GPU used" instead of GPU-hours / USD / CO2.
 - On running -> completed: `CheckpointsPanel` re-fetches (Run status), and Runner output drops stale tqdm lines and ends with "Run completed." (`finalizeRunnerLogs`).
 
@@ -512,3 +512,54 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   `QuickCpuRunCard.test.tsx`, `TrainingPanel.quickCpu.test.tsx` (payload snapshot = exactly the preset keys),
   `quickCpuRun.test.ts` (bell), `VerdictCard.test.tsx` (phase 7l block), `ProjectOverviewPage.test.tsx`; real:
   `LocalRuntimeQuickRunTests` in `test_real_training_path.py` (agent-notes/testing.md).
+
+## App fixes slice 2: the Train page shows what the trainer did (2026-11-30)
+
+- **Why this plan reads the trainer (I)**: `train.py`'s `epoch_plan` event also carries `batch_size`,
+  `gradient_accumulation_steps` and `gradient_checkpointing` from the trainer's own `TrainingArguments`
+  (`_trainer_settings`; auto epochs forces accumulation to 1, `gradient_checkpointing: "auto"` resolves at load),
+  and the end-of-run report writes the same block as `trainer_plan`. `record_epoch_plan` saves it as
+  `config._runtime.trainer_plan`; `_monitor_external_training` copies the report's block there too
+  (`training_epoch_plan_service.trainer_settings_from`). `WhyThisPlanPanel`'s Memory budget prefers it ("as trained"),
+  else the form values ("from the form"); grad checkpointing reads "auto" until the trainer reports (it showed "on"
+  for the string "auto"). The Runner output's plan line adds "batch 4 x 1 accumulation, grad checkpointing off".
+- **Bell on real runs (D)**: the command runner (worker and local runtime) writes the last streamed `SLM_METRIC`
+  step / train loss / epoch + the plan's total to `<output_dir>/live_progress.json` from its 2 s wait loop
+  (`training_service.write_live_progress`, atomic; cleared before a (re)start in the same dir). The
+  `training_start` watcher reads it (`read_live_progress`) after the checkpoint rows and the simulate history:
+  a newer step moves the bell ("step 40/216 · loss=1.5000") and its loss replaces the checkpoint's; its total fills
+  in before the plan is saved. It never moves the step back. Tests: `test_watcher_live_progress.py`,
+  `test_local_process_runtime.py` (the runner leaves the file).
+- **Cost estimate follows the runtime (A + B)**: `estimate_training_cost` resolves the run's runtime
+  (`resolve_training_runtime_id`, so `auto` follows `TRAINING_BACKEND`) and returns `runtime_id` + `simulated`.
+  `builtin.simulate` → `simulated: true`, zero hours / USD / CO2, `pricing.source: simulated`; the launch confirm and
+  Why this plan show "Simulated: no GPU used" instead of numbers (the confirm already did for a named simulate
+  runtime, not for `auto` on a simulate server). `builtin.external_celery` / `builtin.local_process` run on this
+  server: `usd 0`, `pricing.source: local_hardware`, shown as "$0 · local hardware" / "Runs on this server: no
+  hourly charge" (time + CO2 estimate kept). Any other runtime prices by target profile as before (the catalog rate
+  for server targets). Tests: `test_cost_estimate_runtime.py`; `test_phase69_cost_estimator.py` patches
+  `_resolve_runtime_id` to `None` to keep covering target-profile pricing; `PreRunConfirmModal.test.tsx`,
+  `WhyThisPlanPanel.test.tsx`.
+- **Simulated run length (H)**: a simulate start counts the run the real trainer would plan for the prepared train
+  rows (`training_service.simulated_run_plan`: auto epochs read the way `train.py` reads them, batch, accumulation,
+  a `max_steps` cap; total via the scanner's `_approx_total_steps`) and saves it as `total_epochs` / `total_steps`;
+  the loop gets it as `config._simulated_plan` (runtime context only, not stored) and plays that many steps (108
+  rows: 8 epochs / 216 steps, was 3 x 100 = 300). No train file → the old 100 steps per epoch. Real runs unchanged.
+- **Cancel keeps the streamed curve (S7-d)**: the history fetch after a run stops replaced the live points with an
+  empty list when nothing was saved yet (a real run cancelled before its first checkpoint; `metrics.jsonl` lands at
+  the end), so the counter fell back to "— / 8". `trainingPanelUtils.metricsAfterHistoryFetch` keeps this run's
+  streamed points when the fetch is empty.
+- **Eval cadence nobody chose (S7-e)**: run create (`api/training.py` `_mark_eval_cadence_auto`) stores
+  `eval_steps_auto: true` when the body names neither `eval_steps` nor `save_steps` and no profile default set them
+  (an `eval_steps_auto` the body names wins; `false` is dropped; the key is left out of dumps when unset, so older
+  and explicit configs are unchanged). `train.py`'s `on_train_begin` then sets `state.eval_steps = state.save_steps
+  = ceil(planned steps / 10)` (`training_epoch_policy.auto_eval_cadence`: only ever below the stored values, both
+  together so `load_best_model_at_end` still finds every best checkpoint; recorded as
+  `runtime_environment.eval_cadence` and a log line). A 216-step run checks every 22 steps (9 points, was 2). The
+  config-gap scanner reads the same cadence when the overrides name no `eval_steps` (`_effective_eval_steps`), so it
+  no longer warns about a cadence the trainer will fix; tests that exercise the eval-cadence patch seed an explicit
+  `eval_steps: 100` override. The Train form leaves both fields out after a prefill from an auto-cadence run
+  (`keepAutoEvalCadenceRef`; a saved override or an edit of either field is sent as given) and shows "Auto: about
+  10 checks over the run" under Eval Steps. `train_token_classification.py` ignores the flag. Tests:
+  `test_simulated_run_plan_and_eval_cadence.py`, `test_training_config_gap_service.py`,
+  `TrainingPanel.evalCadence.test.tsx`.
