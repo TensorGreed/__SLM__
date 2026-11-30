@@ -469,6 +469,8 @@ class RunPlaybookIntegrationTests(unittest.TestCase):
             )
         self.assertEqual(resp.status_code, 400, resp.text)
         self.assertIn("practice answer key", resp.text)
+        self.assertIn("Open Data > Labels", resp.text, "points at the real Answer key page")
+        self.assertNotIn("split some off", resp.text)
         self.assertIsNone(canned.last_prompt, "nothing reached the generator")
 
     def test_run_playbook_400s_on_unknown_mode(self):

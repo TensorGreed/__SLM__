@@ -120,14 +120,23 @@ Click **Run Export**. Artifact lands under `DATA_DIR/exports/project-{id}/export
   installed (vLLM importable, the TGI launcher or Docker present, `ollama --version`); they do not load the model.
 
 **Smoke test (GGUF, opt-in):** expand a completed GGUF export in the Releases list and click **Run smoke test**
-(optionally type a prompt). BrewSLM loads the package into the Ollama it is configured with (`OLLAMA_HOST`,
-default `http://localhost:11434`) as a temporary model built from the export's `Modelfile` (the GGUF is uploaded
+(optionally type a prompt). It runs as a background job (the bell shows its progress and outcome). BrewSLM loads
+the package into the Ollama it is configured with (`OLLAMA_HOST`, default `http://localhost:11434` -- the same
+Ollama synthetic data and the judge use, so the model sits in its memory while the test runs) as a temporary model built from the export's `Modelfile` (the GGUF is uploaded
 as a blob, skipped when Ollama already has it), asks the one prompt, checks the answer is not empty, and removes
 the temporary model. The row shows pass / fail, the prompt, an answer excerpt and the timings (load, answer,
 total); the latest result is kept on the export's manifest as `smoke_test`. Nothing runs on its own. When no
-Ollama answers at that host the result says so ("No Ollama reachable at ..."). API: `POST
-/api/projects/{id}/export/{export_id}/smoke-test` with `{"prompt": null}` → `{ok, stage, host, model, prompt,
-answer_excerpt, timings, deleted, message}`; 400 for a non-GGUF or unfinished export.
+Ollama answers at that host the result says so ("No Ollama reachable at ..."). The temporary model is removed
+even when loading it failed; if removing it fails, the message names it (`ollama rm <name>`). The saved host
+never carries a `user:pass@` part. API: `POST /api/projects/{id}/export/{export_id}/smoke-test` with
+`{"prompt": null}` → `{ok, stage, host, model, prompt, answer_excerpt, timings, deleted, message}` inline, or
+`?async_job=true` → 202 + an `export_smoke_test` Job (failed when the test fails; the result is on the manifest
+either way); 400 for a non-GGUF or unfinished export.
+
+A GGUF package decides its chat template once: `serve.py`'s default (`CHAT_TEMPLATE`), the `Modelfile` TEMPLATE and
+so the smoke test agree. When held-out evaluation used the chat template, the Modelfile carries the run's template
+(or a note, and Ollama uses the GGUF's own); when the task builds its own prompt, the Modelfile's TEMPLATE passes
+the prompt through as written, like `serve.py`. The release notes' "Serving" line names both.
 - **Deploy / SDK Plan Target** — the target the **Deploy / SDK Plan** buttons in the exports list plan for.
 - **Optimize for Target** and **Run Benchmark Matrix**, with their results (see *Optimize* below).
 

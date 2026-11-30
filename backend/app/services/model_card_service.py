@@ -72,6 +72,8 @@ def evaluation_from_summary(summary: dict[str, Any] | None) -> dict[str, Any] | 
     return {
         "split": summary.get("dataset_name") or "test",
         "rows": evidence.get("n") if evidence.get("n") is not None else summary.get("evaluated_samples"),
+        # True only when the count is the paired evidence's n; evaluated_samples is rows scored, not paired.
+        "rows_paired": evidence.get("n") is not None,
         "metric": str(headline.get("metric_id")),
         "base": headline.get("baseline_value"),
         "tuned": headline.get("trained_value"),
@@ -143,7 +145,10 @@ def build_generic_model_card(
         rows = evaluation.get("rows")
         lines.append(
             f"Held-out **{evaluation.get('split') or 'test'}** split"
-            + (f", {rows} paired rows" if rows is not None else "")
+            + (
+                f", {rows} {'paired rows' if evaluation.get('rows_paired', True) else 'rows evaluated'}"
+                if rows is not None else ""
+            )
             + ", this model against its base model on the same rows"
             + (f" (answers judged by {evaluation['judge']})" if evaluation.get("judge") else "")
             + "."

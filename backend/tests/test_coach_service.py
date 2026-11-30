@@ -236,6 +236,30 @@ class CoachServiceDirectCallTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self._suggestions_for_row_count(0), [])
         self.assertEqual(len(await self._suggestions_for_row_count(0)), 1)
 
+    async def test_paraphrase_action_counts_only_practice_rows(self):
+        # The paraphrase playbook rewords practice (dev) rows only: 150 final-answer-key rows and no practice
+        # rows must not offer a run that would refuse -- it points at the Answer key instead.
+        from unittest.mock import patch
+
+        class _StubProject:
+            id = 42
+            selected_recipe = {"recipe_id": "classification"}
+
+        async def _count(_db, _pid, *, dev_only=False):
+            return 0 if dev_only else 150
+
+        async def _yes(*_a, **_k):
+            return True
+
+        with patch("app.services.coach_service._read_gold_row_count", _count), patch(
+            "app.services.coach_service._project_has_any_data", _yes
+        ):
+            suggestions = await _data_stage_suggestions(db=None, project=_StubProject())  # type: ignore[arg-type]
+        s = next(x for x in suggestions if x["id"] == "data:gold-row-count")
+        self.assertEqual(s["action"]["kind"], "navigate")
+        self.assertEqual(s["action"]["params"], {"target": "pipeline-tab", "tab": "goldset"})
+        self.assertEqual(s["context"]["practice_rows"], 0)
+
     async def test_thin_gold_triggers_critical_severity(self):
         suggestions = await self._suggestions_for_row_count(30)
         self.assertEqual(len(suggestions), 1)

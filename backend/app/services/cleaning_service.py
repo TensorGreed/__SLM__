@@ -322,17 +322,56 @@ def _materialize_extracted_text(doc: RawDocument) -> Path:
     if extracted_path.exists():
         return extracted_path
 
+    synthesized_text = _synthesize_extracted_text(source_path)
+    if synthesized_text:
+        extracted_path.write_text(synthesized_text, encoding="utf-8")
+    return extracted_path
+
+
+def _synthesize_extracted_text(source_path: Path) -> str:
     rows = _load_rows_from_source_file(source_path)
     snippets: list[str] = []
     for row in rows:
         snippet = _render_record_text(row)
         if snippet:
             snippets.append(snippet)
+    return "\n\n".join(snippets).strip()
 
-    synthesized_text = "\n\n".join(snippets).strip()
-    if synthesized_text:
-        extracted_path.write_text(synthesized_text, encoding="utf-8")
-    return extracted_path
+
+def _cleanable_text_in_memory(doc: RawDocument) -> str:
+    """The text :func:`clean_document` would read for a text document, without
+    writing anything (``_materialize_extracted_text`` writes the synthesized
+    ``.extracted.txt``; the redaction preview must not)."""
+    extracted_path = Path(doc.file_path).with_suffix(".extracted.txt")
+    if extracted_path.exists():
+        return extracted_path.read_text(encoding="utf-8")
+    return _synthesize_extracted_text(Path(doc.file_path))
+
+
+def _resolve_remove_page_furniture(doc: RawDocument, remove_page_furniture: bool | None) -> bool:
+    """None = what this document was last cleaned with, else the default (on)."""
+    if remove_page_furniture is not None:
+        return bool(remove_page_furniture)
+    previous = (doc.metadata_ or {}).get("page_furniture")
+    if isinstance(previous, dict) and "enabled" in previous:
+        return bool(previous.get("enabled"))
+    return DEFAULT_REMOVE_PAGE_FURNITURE
+
+
+def _strip_page_furniture(raw_text: str, enabled: bool) -> tuple[str, dict]:
+    """Page furniture (repeated headers / footers / page numbers), found per
+    page — so before anything joins the pages."""
+    furniture: dict = {"enabled": bool(enabled), "furniture_lines_removed": 0}
+    if page_furniture.has_page_breaks(raw_text):
+        if enabled:
+            text, report = page_furniture.remove_page_furniture(raw_text)
+            furniture.update(report.as_dict())
+        else:
+            text = page_furniture.join_pages(page_furniture.split_pages(raw_text))
+            furniture["pages"] = raw_text.count("\f") + 1
+    else:
+        text = raw_text
+    return text, furniture
 
 
 async def get_or_create_cleaned_dataset(
@@ -455,8 +494,8 @@ async def remove_documents_from_cleaned(
 
 
 def _normalize_pii_types(types: "list[str] | None") -> "frozenset[str] | None":
-    """The PII types to redact: None = all; unknown names raise (a typo must not
-    silently leave a type unredacted)."""
+    """Validate a list of PII type names (None stays None); unknown names raise
+    (a typo must not silently change what is redacted)."""
     if types is None:
         return None
     chosen = frozenset(str(t).strip() for t in types if str(t).strip())
@@ -464,6 +503,40 @@ def _normalize_pii_types(types: "list[str] | None") -> "frozenset[str] | None":
     if unknown:
         raise ValueError(f"Unknown PII type(s): {', '.join(unknown)}. Known: {', '.join(PII_PATTERNS)}.")
     return chosen
+
+
+def _redact_types_for(keep: "frozenset[str] | None") -> "frozenset[str] | None":
+    """The PII types to redact given the types the user chose to keep:
+    every type not explicitly kept (None = all)."""
+    if not keep:
+        return None
+    return frozenset(PII_PATTERNS) - keep
+
+
+def _resolve_keep_types(doc: RawDocument, keep_pii_types: "list[str] | None") -> frozenset[str]:
+    """None = the types this document was last cleaned keeping (else none)."""
+    if keep_pii_types is None:
+        previous = (doc.metadata_ or {}).get("pii_keep_types")
+        keep_pii_types = [t for t in previous if str(t) in PII_PATTERNS] if isinstance(previous, list) else []
+    return _normalize_pii_types(keep_pii_types) or frozenset()
+
+
+def _choice_meta(redact: bool, keep: frozenset[str]) -> dict:
+    """The redaction choice, persisted on the document so Data Health and its
+    autofix honour it (``redact_pii`` = redaction was on; ``pii_keep_types`` =
+    the types the user chose to keep as they are)."""
+    return {"redact_pii": bool(redact), "pii_keep_types": sorted(keep)}
+
+
+def unredacted_pii_findings(meta: dict | None) -> list[dict]:
+    """PII findings a cleaned document still carries that the user did NOT
+    choose to keep. Redaction on -> nothing (every type not kept was
+    redacted); off -> every finding. Data Health and its autofix read this."""
+    meta = meta or {}
+    findings = meta.get("pii_findings")
+    if not isinstance(findings, list) or meta.get("redact_pii"):
+        return []
+    return [f for f in findings if isinstance(f, dict)]
 
 
 def _applied_flags(
@@ -532,6 +605,7 @@ async def _clean_structured_document(
     redact: bool,
     redact_toxic: bool,
     pii_types: "frozenset[str] | None" = None,
+    keep: frozenset[str] = frozenset(),
 ) -> dict:
     """Row-preserving cleaning: per-field PII/toxicity redaction, drop empty
     and exact-duplicate rows, keep every column. Fields starting with ``_``
@@ -605,6 +679,7 @@ async def _clean_structured_document(
         "toxicity_types": sorted({f["type"] for f in toxicity_findings}),
         "chunk_count": len(entries),
         **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
+        **_choice_meta(redact, keep),
     }
     await db.flush()
     await db.refresh(doc)
@@ -738,12 +813,15 @@ async def clean_document(
     redact: bool = True,
     redact_toxic: bool = False,
     remove_page_furniture: bool | None = None,
-    redact_pii_types: "list[str] | None" = None,
+    keep_pii_types: "list[str] | None" = None,
 ) -> dict:
     """Run full cleaning pipeline on a document.
 
-    ``redact_pii_types`` limits PII redaction to those types (``PII_PATTERNS``
-    keys; None = every type) — the preview lets the user keep a type.
+    ``keep_pii_types`` (``PII_PATTERNS`` keys) are left as they are; every
+    other PII type is redacted, so a type the preview never saw is still
+    redacted. ``None`` = what this document was last cleaned keeping (else
+    nothing). The choice is stored on the document (``redact_pii``,
+    ``pii_keep_types``) so Data Health and its autofix honour it.
 
     ``remove_page_furniture`` drops repeated page headers / footers / page
     numbers (``services/page_furniture``) before chunking — documents with
@@ -761,7 +839,8 @@ async def clean_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise ValueError(f"Document {document_id} not found")
-    pii_types = _normalize_pii_types(redact_pii_types)
+    keep = _resolve_keep_types(doc, keep_pii_types)
+    pii_types = _redact_types_for(keep)
     if is_test_role_document(doc):
         # Cleaning writes the rows / chunks that seed synthetic data, passage
         # indexes and the cleaned training pool: a held-out test file never
@@ -794,6 +873,7 @@ async def clean_document(
                 redact=redact,
                 redact_toxic=redact_toxic,
                 pii_types=pii_types,
+                keep=keep,
             )
 
     # Read extracted text
@@ -805,24 +885,8 @@ async def clean_document(
     if not raw_text.strip():
         raise ValueError("Document extracted text is empty. Re-process or re-import the document.")
 
-    # Step 0: page furniture (repeated headers / footers / page numbers),
-    # found per page — so before anything joins the pages.
-    if remove_page_furniture is None:
-        previous = (doc.metadata_ or {}).get("page_furniture")
-        remove_page_furniture = (
-            bool(previous.get("enabled")) if isinstance(previous, dict) and "enabled" in previous
-            else DEFAULT_REMOVE_PAGE_FURNITURE
-        )
-    furniture: dict = {"enabled": bool(remove_page_furniture), "furniture_lines_removed": 0}
-    if page_furniture.has_page_breaks(raw_text):
-        if remove_page_furniture:
-            text, report = page_furniture.remove_page_furniture(raw_text)
-            furniture.update(report.as_dict())
-        else:
-            text = page_furniture.join_pages(page_furniture.split_pages(raw_text))
-            furniture["pages"] = raw_text.count("\f") + 1
-    else:
-        text = raw_text
+    # Step 0: page furniture (repeated headers / footers / page numbers).
+    text, furniture = _strip_page_furniture(raw_text, _resolve_remove_page_furniture(doc, remove_page_furniture))
 
     # Step 1: Remove boilerplate
     cleaned = remove_boilerplate(text)
@@ -886,6 +950,7 @@ async def clean_document(
         "chunk_count": len(chunks),
         "page_furniture": furniture,
         **_applied_flags(pii_findings, toxicity_findings, redact, redact_toxic, pii_types),
+        **_choice_meta(redact, keep),
     }
     await db.flush()
     await db.refresh(doc)
@@ -936,16 +1001,18 @@ async def preview_redaction(
     project_id: int,
     document_ids: list[int],
     *,
-    redact_pii_types: "list[str] | None" = None,
+    keep_pii_types: "list[str] | None" = None,
+    remove_page_furniture: bool | None = None,
 ) -> dict:
     """What PII redaction would change in these documents, without changing
-    anything: fields / rows / documents touched, matches per PII type, and a
+    anything (it scans the same text cleaning would: a text document's
+    synthesized text and page-furniture removal happen in memory): fields / rows / documents touched, matches per PII type, and a
     few before / after examples. Source files are exempt (cleaning keeps code
     verbatim), test-split files are never cleaned, unprocessed text documents
     are reported as such. The Prepare step shows this before cleaning applies
     redaction, so the user confirms it (or keeps some types) instead of
     finding rewritten rows later."""
-    pii_types = _normalize_pii_types(redact_pii_types)
+    pii_types = _redact_types_for(_normalize_pii_types(keep_pii_types))
     result = await db.execute(
         select(RawDocument)
         .join(Dataset, Dataset.id == RawDocument.dataset_id)
@@ -1022,11 +1089,13 @@ async def preview_redaction(
                     entry["rows_changed"] += 1
             entry["status"] = "structured"
         else:
-            extracted = source_path.with_suffix(".extracted.txt")
-            if not extracted.exists():
+            raw_text = _cleanable_text_in_memory(doc)
+            if not raw_text.strip():
+                # Cleaning would refuse it too ("no extractable text").
                 per_doc.append({**entry, "status": "not_processed"})
                 continue
-            text = remove_boilerplate(extracted.read_text(encoding="utf-8"))
+            stripped, _ = _strip_page_furniture(raw_text, _resolve_remove_page_furniture(doc, remove_page_furniture))
+            text = remove_boilerplate(stripped)
             if _count(text):
                 entry["fields_changed"] = 1
                 _example(doc, None, None, text)
@@ -1079,7 +1148,7 @@ class CleaningTask:
     redact_pii: bool
     redact_toxicity: bool
     remove_page_furniture: bool | None = None
-    redact_pii_types: list[str] | None = None
+    keep_pii_types: list[str] | None = None
 
     status: str = "pending"  # pending | running | completed | failed
     completed: int = 0
@@ -1169,7 +1238,7 @@ async def _run_cleaning_task(task: CleaningTask) -> None:
                         task.redact_pii,
                         task.redact_toxicity,
                         remove_page_furniture=task.remove_page_furniture,
-                        redact_pii_types=task.redact_pii_types,
+                        keep_pii_types=task.keep_pii_types,
                     )
                     await db.commit()
                     task.results.append(result)
@@ -1200,7 +1269,7 @@ def start_clean_batch_task(
     redact_pii: bool,
     redact_toxicity: bool,
     remove_page_furniture: bool | None = None,
-    redact_pii_types: list[str] | None = None,
+    keep_pii_types: list[str] | None = None,
 ) -> CleaningTask:
     """Register a new cleaning task + start it on the event loop.
 
@@ -1219,7 +1288,7 @@ def start_clean_batch_task(
         redact_pii=redact_pii,
         redact_toxicity=redact_toxicity,
         remove_page_furniture=remove_page_furniture,
-        redact_pii_types=list(redact_pii_types) if redact_pii_types is not None else None,
+        keep_pii_types=list(keep_pii_types) if keep_pii_types is not None else None,
     )
     with _CLEANING_TASKS_LOCK:
         _CLEANING_TASKS[task.task_id] = task

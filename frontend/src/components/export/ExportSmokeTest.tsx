@@ -1,10 +1,16 @@
 /**
  * Opt-in smoke test of a completed GGUF export: the backend loads the package into the Ollama BrewSLM is
  * configured with (OLLAMA_HOST) as a temporary model, asks one prompt, checks the answer is not empty and
- * removes the model (`POST /projects/{id}/export/{export_id}/smoke-test`). Never runs by itself.
+ * removes the model. Never runs by itself. Runs as an `export_smoke_test` Job
+ * (`POST /projects/{id}/export/{export_id}/smoke-test?async_job=true`): the bell shows its progress, and this card
+ * polls the Job, then reads the recorded result from the export manifest (`smoke_test`, pass or fail).
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import api from '../../api/client';
+import { getJob, type Job } from '../../api/jobs';
+
+const POLL_MS = 2000;
+const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 
 export interface SmokeTestResult {
     ok: boolean;
@@ -43,20 +49,51 @@ export default function ExportSmokeTest({ projectId, exportId, runId, initial }:
     const [running, setRunning] = useState(false);
     const [result, setResult] = useState<SmokeTestResult | null>(initial || null);
     const [error, setError] = useState('');
+    const [progress, setProgress] = useState('');
+    const alive = useRef(true);
+    useEffect(() => () => { alive.current = false; }, []);
+
+    const recordedResult = async (): Promise<SmokeTestResult | null> => {
+        const res = await api.get<Array<{ id: number; manifest?: { smoke_test?: SmokeTestResult } | null }>>(
+            `/projects/${projectId}/export/list`,
+        );
+        const row = (res.data || []).find((e) => e.id === exportId);
+        return row?.manifest?.smoke_test ?? null;
+    };
+
+    const waitForJob = async (jobId: number): Promise<Job> => {
+        for (;;) {
+            const job = await getJob(jobId);
+            if (TERMINAL.has(job.status) || !alive.current) return job;
+            setProgress(job.progress_message || 'Running…');
+            await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        }
+    };
 
     const run = async () => {
         setRunning(true);
         setError('');
+        setProgress('Starting…');
         try {
-            const res = await api.post<SmokeTestResult>(`/projects/${projectId}/export/${exportId}/smoke-test`, {
+            const res = await api.post<Job>(`/projects/${projectId}/export/${exportId}/smoke-test?async_job=true`, {
                 prompt: prompt.trim() || null,
             });
-            setResult(res.data);
+            const job = await waitForJob(res.data.id);
+            if (!alive.current) return;
+            const recorded = await recordedResult();
+            if (recorded && job.status !== 'cancelled') {
+                setResult(recorded);
+            } else {
+                setError(`Smoke test ${job.status}: ${job.error || 'no result was recorded'}`);
+            }
         } catch (err: unknown) {
             const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
             setError(`Smoke test could not run: ${detail || (err as Error)?.message || 'unknown error'}`);
         } finally {
-            setRunning(false);
+            if (alive.current) {
+                setRunning(false);
+                setProgress('');
+            }
         }
     };
 
@@ -64,8 +101,9 @@ export default function ExportSmokeTest({ projectId, exportId, runId, initial }:
         <div className="export-smoke-test" data-testid={`export-smoke-test-${exportId}`}>
             <div className="manifest-title">Smoke test (Ollama)</div>
             <p className="form-hint u-mt0">
-                Loads this GGUF into the Ollama BrewSLM is configured with (OLLAMA_HOST) as a temporary model, asks one
-                prompt, checks the answer is not empty, then removes the model. Runs only when you click.
+                Loads this GGUF into the Ollama BrewSLM is configured with (OLLAMA_HOST, the same one synthetic data and the
+                judge use) as a temporary model, asks one prompt, checks the answer is not empty, then removes the model.
+                Runs only when you click, as a background job (the bell shows it).
             </p>
             <div className="u-row">
                 <input
@@ -81,6 +119,7 @@ export default function ExportSmokeTest({ projectId, exportId, runId, initial }:
                     {running ? 'Running smoke test…' : 'Run smoke test'}
                 </button>
             </div>
+            {running && progress && <p className="form-hint u-mt-md" data-testid={`export-smoke-progress-${exportId}`}>{progress}</p>}
             {error && <p className="u-mt-md u-text-error">{error}</p>}
             {result && (
                 <div className="u-mt-md" data-testid={`export-smoke-result-${exportId}`}>

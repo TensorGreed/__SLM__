@@ -201,12 +201,21 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   **Intake says what it did (slice 4B)**: PII redaction stays default ON but is never silent —
   `POST /cleaning/redaction-preview` (`cleaning_service.preview_redaction`, writes nothing) returns
   `by_type`, `fields_changed` / `rows_changed` / `documents_changed` / `rows_scanned`, up to 6
-  `examples` (document, row, field, before / after window); code files / test-split files /
-  unprocessed text are listed with a status, not counted. CleaningPanel calls it first when redaction
-  is on and matches exist, groups by type (tick boxes, all on), and the user confirms ("Clean and redact
-  all/selected"), cleans without redaction, or cancels. Clean calls take `redact_pii_types`
-  (`PII_PATTERNS` keys, None = all; unknown names 400). Every clean result (and doc metadata) carries
-  `pii_redacted`, `pii_redacted_types`, `pii_kept_types`, `toxicity_masked`; the result card reads them
+  `examples` (document, row, field, before / after window); code files / test-split files are listed
+  with a status, not counted. It scans the text cleaning would: a text document without `.extracted.txt`
+  is synthesized in memory (`_cleanable_text_in_memory`, nothing written) and page furniture is stripped
+  the same way (`_strip_page_furniture` / `_resolve_remove_page_furniture`, shared with `clean_document`;
+  the request takes `remove_page_furniture`); only a document with no text at all is `not_processed`
+  (CleaningPanel lists those: "redacted with every type when cleaned"). CleaningPanel calls it first when
+  redaction is on and matches exist, groups by type (tick boxes, all on), and the user confirms ("Clean and
+  redact all/selected"), cleans without redaction, or cancels. Clean calls take `keep_pii_types` -- an
+  EXCLUSION (the unticked types; every other type is redacted, so a type the preview never saw is still
+  redacted; `PII_PATTERNS` keys, unknown names 400; None = what the doc was last cleaned keeping, else
+  nothing; the panel always sends a list). The choice is stored on the doc: `redact_pii` (redaction on) +
+  `pii_keep_types`; Data Health reads it (`cleaning.pii_unredacted` ok, headline "kept as you chose: ...")
+  and its `redact_pii` autofix (`cleaning_service.unredacted_pii_findings`) skips redacted docs, does not
+  count kept types and re-cleans with `keep_pii_types=None` (the stored keep list). Every clean result (and
+  doc metadata) carries `pii_redacted`, `pii_redacted_types`, `pii_kept_types`, `toxicity_masked`; the result card reads them
   ("found, not masked" when masking was off). Phone pattern: separators with spaces
   (`555 - 123 - 4567`), `(555) 123 4567` matched whole, never starts mid-token. Data Studio sources
   verdict `in_progress` (pending / processing documents, ahead of the empty-datasets check) so a lone

@@ -146,6 +146,8 @@ Job kinds currently:
   `agent-notes/data.md`)
 - `eval_judge_calibration_reference` — a reference model labels judged eval answers blind (V4;
   `agent-notes/evaluation.md`)
+- `export_smoke_test` — opt-in Ollama smoke test of a GGUF export (loads a temporary model into `OLLAMA_HOST`;
+  `agent-notes/export.md`)
 - `pipeline_eval` — project-less multi-stage pipeline eval (`pipeline_eval_service`; files under `DATA_DIR/pipelines/`)
 - `post_training_lift_eval` — spawned by the `training_start` watcher when a
   real run completes (`post_training_eval_service`): base-model held-out eval

@@ -4302,6 +4302,13 @@ async def alignment_preference_dataset_filter(
     return report
 
 
+def _project_relative_paths(value: Any, project_id: int) -> Any:
+    """``value`` with paths under the project's data folder made relative to it (the home dir as ``~``)."""
+    from app.services.portable_paths import portable_paths
+
+    return portable_paths(value, settings.DATA_DIR / "projects" / str(project_id))
+
+
 def _retrain_from_feedback_run_name(now: datetime | None = None) -> str:
     """The retrain run's name, stamped in the server's local time (app fixes slice 3, S7-i; it used UTC and,
     with no ``datetime`` import, raised NameError on every call)."""
@@ -4370,13 +4377,16 @@ async def alignment_retrain_from_feedback(
         config=recipe_config,
     )
 
+    # Store the validated config (types coerced, defaults filled), not the raw recipe dict. ``train_file``
+    # is not a TrainingConfig field, so it is carried over by hand.
+    validated_config = {**experiment_data.config.model_dump(mode="json"), "train_file": final_train_path}
     try:
         experiment = await create_experiment(
             db,
             project_id,
             experiment_data.name,
-            str(recipe_config["base_model"]),
-            recipe_config,
+            str(validated_config["base_model"]),
+            validated_config,
             experiment_data.description,
             training_mode,
         )
@@ -4394,7 +4404,8 @@ async def alignment_retrain_from_feedback(
             "rows_after_filter": filtered.get("keep_count", 0),
             "quality_threshold": req.quality_threshold,
             "recipe_id": req.recipe_id,
-            "composition_report": composed,
+            # Paths relative to the project folder: the audit travels with the config (exports, clones).
+            "composition_report": _project_relative_paths(composed, project_id),
         },
     }
     await db.commit()

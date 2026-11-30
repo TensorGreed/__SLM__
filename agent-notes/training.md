@@ -598,7 +598,9 @@ defaults unchanged (`TRAINING_BACKEND=external`), GPU servers never see the card
   wrote its audit record to `experiment.metadata_`, a column Experiment does not have (silently lost). It now passes
   name / base model / config / mode positionally (ValueError -> 400) and stores the audit record in
   `config["_audit"]` (`source`, `playground_rows`, `rows_after_filter`, `quality_threshold`, `recipe_id`,
-  `composition_report`; no migration). Underscore config keys survive config rewrites and are ignored by comparison.
+  `composition_report` with paths relative to the project folder via `portable_paths`; no migration). The stored
+  config is the validated `ExperimentCreate.config.model_dump(mode="json")` (+ `train_file`, not a TrainingConfig
+  field), not the raw recipe dict. Underscore config keys survive config rewrites and are ignored by comparison.
 - **Manifest prompt format (S11-e)**: `serialize_training_manifest` adds `chat_template: {used, preset, source}`
   (`training_manifest_service.effective_chat_template`): `used` is "tokenizer" when the trainer wrapped rows with the
   tokenizer's own template (causal-LM + `use_tokenizer_chat_template` not off), "raw_prompt" when the run recorded the

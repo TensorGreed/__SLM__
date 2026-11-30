@@ -226,20 +226,63 @@ async def smoke_test_export(
     project_id: int,
     export_id: int,
     req: ExportSmokeTestRequest | None = None,
+    async_job: bool = False,
     db: AsyncSession = Depends(get_db),
 ):
-    """Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``): a
-    temporary model from the package's Modelfile answers one prompt, then is removed. 200 with
-    ``ok: false`` + ``message`` when Ollama is unreachable or the model fails; 400 for a non-GGUF /
-    unfinished export; 404 for an unknown export."""
-    from app.services.export_service import SmokeTestUnsupported, run_export_smoke_test
+    """Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``, shared
+    with synthetic data and the judge): a temporary model from the package's Modelfile answers one
+    prompt, then is removed. Inline: 200 with ``ok: false`` + ``message`` when Ollama is unreachable or
+    the model fails. ``?async_job=true``: 202 + an ``export_smoke_test`` Job (the UI's path); the Job
+    fails with that message when the test fails. Either way the result lands on the export manifest as
+    ``smoke_test``. 400 for a non-GGUF / unfinished export; 404 for an unknown export."""
+    from app.services.export_service import (
+        SmokeTestUnsupported,
+        check_export_smoke_testable,
+        run_export_smoke_test,
+    )
+
+    prompt = req.prompt if req else None
+    if not async_job:
+        try:
+            return await run_export_smoke_test(db, project_id, export_id, prompt=prompt)
+        except SmokeTestUnsupported as e:
+            raise HTTPException(400, str(e))
+        except ValueError as e:
+            raise HTTPException(404, str(e))
 
     try:
-        return await run_export_smoke_test(db, project_id, export_id, prompt=(req.prompt if req else None))
+        await check_export_smoke_testable(db, project_id, export_id)
     except SmokeTestUnsupported as e:
         raise HTTPException(400, str(e))
     except ValueError as e:
         raise HTTPException(404, str(e))
+
+    from fastapi.responses import JSONResponse
+
+    from app.database import async_session_factory
+    from app.services.jobs_service import JobProgressHandle, serialize_job, start_job
+
+    async def _runner(handle: JobProgressHandle) -> dict:
+        async def progress(fraction: float, message: str) -> None:
+            await handle.set_progress(fraction=fraction, message=message)
+
+        async with async_session_factory() as session:
+            result = await run_export_smoke_test(session, project_id, export_id, prompt=prompt, progress=progress)
+            await session.commit()
+        if not result.get("ok"):
+            # Recorded on the manifest above; the Job says it failed (never a silent "Done").
+            raise RuntimeError(result.get("message") or "The smoke test failed.")
+        return result
+
+    job = await start_job(
+        db,
+        kind="export_smoke_test",
+        title=f"Smoke test export #{export_id} · project #{project_id}",
+        runner=_runner,
+        project_id=project_id,
+        params={"project_id": project_id, "export_id": export_id, "prompt": prompt},
+    )
+    return JSONResponse(status_code=202, content=serialize_job(job))
 
 
 @router.get("/deployment-targets")

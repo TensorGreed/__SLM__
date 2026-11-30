@@ -108,11 +108,13 @@ def normalize_licence(raw: Any) -> str | None:
 
 
 def licence_flags(licence: str | None) -> list[str]:
-    """``["unknown"]`` for no licence, ``["non_commercial"]`` for an NC one."""
+    """``["unknown"]`` for no licence (or a "; "-joined list with an unknown part, e.g. documents of
+    which some carry no licence), ``["non_commercial"]`` for an NC one."""
     text = normalize_licence(licence)
     if text is None:
         return [FLAG_UNKNOWN]
-    return [FLAG_NON_COMMERCIAL] if _NC_RE.search(text) else []
+    flags = [FLAG_UNKNOWN] if any(normalize_licence(part) is None for part in text.split(";")) else []
+    return flags + ([FLAG_NON_COMMERCIAL] if _NC_RE.search(text) else [])
 
 
 def validate_usage(usage: Any) -> str:
@@ -914,12 +916,18 @@ def _read_prepared_splits(project_id: int) -> dict[str, int] | None:
 
 
 def _licence_from_documents(docs: list[RawDocument]) -> str | None:
-    """The licence(s) the source's documents carry (``license_info``), "; "-joined when they differ."""
+    """The licence(s) the source's documents carry (``license_info``), "; "-joined when they differ. When
+    some documents carry none, "unknown" is one of them, so the unknown-licence warning still fires."""
     seen: list[str] = []
+    missing = False
     for doc in docs:
         value = normalize_licence(getattr(doc, "license_info", None))
-        if value and value not in seen:
+        if value is None:
+            missing = True
+        elif value not in seen:
             seen.append(value)
+    if seen and missing:
+        seen.append("unknown")
     return "; ".join(seen) if seen else None
 
 

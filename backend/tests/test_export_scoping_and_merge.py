@@ -474,6 +474,38 @@ class GgufExportConvertsAndCarriesDecodingTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("TEMPLATE") for line in modelfile.splitlines()))
         self.assertIn("recorded: preset:llama3", modelfile)
 
+    def test_serve_py_modelfile_and_notes_agree_on_the_chat_template(self):
+        """One decision per GGUF package (``gguf_package_template``): a task that builds its own prompt (eval ran
+        it without a chat template) gets a pass-through TEMPLATE, serve.py's CHAT_TEMPLATE default off, and a
+        Serving line naming both -- even when the run saved a convertible chat template."""
+        from app.services import export_service
+
+        raw = {"apply": False, "reason": "the classification task builds its own prompt"}
+        with mock.patch.object(export_service, "serve_chat_template_default", return_value=raw):
+            export, _ = self._export(model_dir_name="raw-run", chat_template=QWEN_LIKE_TEMPLATE,
+                                     chat_wrap="tokenizer_chat_template")
+        manifest = export.manifest or {}
+        self.assertEqual(export.status, ExportStatus.COMPLETED, manifest.get("error"))
+        run_dir = Path(export.output_path) / manifest["run_dir"]
+        modelfile = (run_dir / "Modelfile").read_text()
+        self.assertIn('TEMPLATE """{{ if .System }}{{ .System }}\n\n{{ end }}{{ .Prompt }}"""', modelfile)
+        self.assertNotIn("<|im_start|>", modelfile)
+        self.assertIn('os.getenv("CHAT_TEMPLATE", "off")', (run_dir / "serve.py").read_text())
+        self.assertEqual(manifest["decoding"]["template"]["family"], "raw")
+        self.assertFalse(manifest["serving"]["chat_template"])
+        notes = (run_dir / "RELEASE_NOTES.md").read_text()
+        self.assertIn("- Serving: `python serve.py` and the Modelfile (Ollama) both send prompts as written", notes)
+        self.assertIn("- Chat template: none -- the Modelfile TEMPLATE passes the prompt through", notes)
+
+        on = {"apply": True, "reason": "evaluated through the tokenizer's chat template"}
+        with mock.patch.object(export_service, "serve_chat_template_default", return_value=on):
+            export, _ = self._export(model_dir_name="chat-run", chat_template=QWEN_LIKE_TEMPLATE,
+                                     chat_wrap="tokenizer_chat_template")
+        run_dir = Path(export.output_path) / export.manifest["run_dir"]
+        self.assertIn("<|im_start|>", (run_dir / "Modelfile").read_text())
+        self.assertIn('os.getenv("CHAT_TEMPLATE", "on")', (run_dir / "serve.py").read_text())
+        self.assertIn("both wrap each request in the model's chat template", (run_dir / "RELEASE_NOTES.md").read_text())
+
     def test_failed_conversion_is_explained_with_the_compression_step(self):
         export, _ = self._export(model_dir_name="FAIL-run")
         self.assertEqual(export.status, ExportStatus.FAILED)

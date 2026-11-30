@@ -92,7 +92,7 @@ curl -X POST http://localhost:8000/api/projects/1/cleaning/clean-batch \
   -d '{"document_ids": [1], "redact_pii": true}'
 ```
 
-Preview first (writes nothing): `POST /api/projects/1/cleaning/redaction-preview` with `{"document_ids": [1]}` returns `by_type`, `fields_changed`, `rows_changed`, `documents_changed` and `examples`. Pass `"redact_pii_types": ["email"]` to the clean call to redact only those types.
+Preview first (writes nothing): `POST /api/projects/1/cleaning/redaction-preview` with `{"document_ids": [1]}` returns `by_type`, `fields_changed`, `rows_changed`, `documents_changed` and `examples`. Pass `"keep_pii_types": ["phone"]` to the clean call to leave those types as they are; every other type is still redacted. The choice is stored on the document, and Data Health's redact autofix keeps it.
 
 If the PII scan blocks the run with `reason_code=cleaning_pii_block`, see [Common blockers](../reliability/common-blockers.md).
 

@@ -127,7 +127,8 @@ describe('CleaningPanel — PII redaction preview', () => {
         await user.click(screen.getByTestId('cleaning-preview-type-phone'));
         await user.click(screen.getByRole('button', { name: 'Clean and redact selected' }));
         await waitFor(() => expect(cleanCall()).toBeDefined());
-        expect(cleanCall()).toMatchObject({ redact_pii: true, redact_pii_types: ['email'] });
+        expect(cleanCall()).toMatchObject({ redact_pii: true, keep_pii_types: ['phone'] });
+        expect(cleanCall()).not.toHaveProperty('redact_pii_types');
     });
 
     it('can clean without redaction from the preview', async () => {
@@ -139,7 +140,24 @@ describe('CleaningPanel — PII redaction preview', () => {
         await user.click(screen.getByRole('button', { name: 'Clean without redaction' }));
         await waitFor(() => expect(cleanCall()).toBeDefined());
         expect(cleanCall()).toMatchObject({ redact_pii: false });
-        expect(cleanCall()).not.toHaveProperty('redact_pii_types');
+        expect(cleanCall()).not.toHaveProperty('keep_pii_types');
+    });
+
+    it('redact all keeps nothing, and lists documents the preview could not read', async () => {
+        apiMock.post.mockImplementation(async (url: string) => {
+            if (url.includes('/redaction-preview')) {
+                return { data: { ...PREVIEW, documents: [{ document_id: 9, filename: 'scan.pdf', status: 'not_processed' }] } };
+            }
+            return { data: { task_id: 't1', status: 'pending' } };
+        });
+        const user = userEvent.setup();
+        render(<MemoryRouter><CleaningPanel projectId={1} /></MemoryRouter>);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Clean All Documents' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Clean All Documents' }));
+        expect(await screen.findByTestId('cleaning-preview-unread')).toHaveTextContent('scan.pdf');
+        await user.click(screen.getByRole('button', { name: 'Clean and redact all' }));
+        await waitFor(() => expect(cleanCall()).toBeDefined());
+        expect(cleanCall()).toMatchObject({ redact_pii: true, keep_pii_types: [] });
     });
 
     it('cancel leaves everything as it was', async () => {

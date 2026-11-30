@@ -144,6 +144,8 @@ pip install -r requirements-gpu.txt
 # then install a CUDA-enabled torch wheel that matches your OS/arch/CUDA stack.
 # Example only (Linux x86_64 + CUDA 12.8):
 # pip install -r requirements-gpu-cu128.txt
+# NVIDIA Grace Blackwell (GB10, sm_121) / CUDA 13, Linux aarch64:
+# pip install -r requirements-gpu-cu130.txt
 # Optional but required for native DPO/ORPO pairwise training:
 # pip install trl
 ```

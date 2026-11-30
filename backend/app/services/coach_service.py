@@ -50,15 +50,17 @@ SUGGESTED_TOPUP_FLOOR: int = 20
 SUGGESTED_TOPUP_CEILING: int = 500
 
 
-async def _read_gold_row_count(db: AsyncSession, project_id: int) -> int:
+async def _read_gold_row_count(db: AsyncSession, project_id: int, *, dev_only: bool = False) -> int:
     """Read-only sum of ``record_count`` across the project's gold
-    datasets (dev + test). Avoids the ``get_or_create_gold_dataset``
-    side effect so the coach call doesn't materialize empty Dataset
-    rows on first read."""
+    datasets (dev + test; ``dev_only``: the practice answer key only --
+    what the paraphrase playbook may reword). Avoids the
+    ``get_or_create_gold_dataset`` side effect so the coach call doesn't
+    materialize empty Dataset rows on first read."""
+    types = [DatasetType.GOLD_DEV] if dev_only else [DatasetType.GOLD_DEV, DatasetType.GOLD_TEST]
     result = await db.execute(
         select(Dataset).where(
             Dataset.project_id == project_id,
-            Dataset.dataset_type.in_([DatasetType.GOLD_DEV, DatasetType.GOLD_TEST]),
+            Dataset.dataset_type.in_(types),
         )
     )
     rows = result.scalars().all()
@@ -351,8 +353,17 @@ async def _data_stage_suggestions(
         # selected recipe), so fall back to a navigation hint and
         # mark the suggestion as ``navigate`` so the UI can route
         # the user to the recipe picker first.
-        if recipe_id:
+        # The paraphrase playbook rewords practice (dev) answer-key rows only -- the final (test) key
+        # is held out -- so with no practice rows it would refuse: point at the Answer key instead.
+        practice_rows = await _read_gold_row_count(db, project.id, dev_only=True) if recipe_id else 0
+        if recipe_id and practice_rows == 0:
             action: dict[str, Any] = {
+                "kind": "navigate",
+                "label": "Add practice answer-key rows",
+                "params": {"target": "pipeline-tab", "tab": "goldset"},
+            }
+        elif recipe_id:
+            action = {
                 "kind": "run_playbook",
                 "label": f"Generate {topup} synthetic positives",
                 "params": {
@@ -407,6 +418,7 @@ async def _data_stage_suggestions(
                 "comfortable_threshold": GOLD_ROW_COMFORTABLE_MIN,
                 "thin_threshold": GOLD_ROW_THIN_MAX,
                 "topup_target": topup,
+                "practice_rows": practice_rows,
             },
         })
 

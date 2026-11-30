@@ -336,16 +336,19 @@ async def _preview_redact_pii(
             "safe_to_apply": False,
         }
 
+    from app.services.cleaning_service import unredacted_pii_findings
+
     docs = await _load_raw_docs(db, project_id)
     targets = []
     for doc in docs:
         meta = doc.metadata_ or {}
-        findings = meta.get("pii_findings") or []
-        if not isinstance(findings, list) or not findings:
-            continue
-        if meta.get("redact_pii"):
-            continue
         if not meta.get("cleaned_path"):
+            continue
+        # Findings of a type the user chose to keep are not counted: the
+        # re-clean keeps them too.
+        kept = set(meta.get("pii_keep_types") or [])
+        findings = [f for f in unredacted_pii_findings(meta) if f.get("type") not in kept]
+        if not findings:
             continue
         targets.append((doc, len(findings)))
 
@@ -616,15 +619,16 @@ async def _redact_pii(
                     "copy of the cleaned outputs."
                 )
 
+    from app.services.cleaning_service import unredacted_pii_findings
+
     docs = await _load_raw_docs(db, project_id)
     targets = []
     for doc in docs:
         meta = doc.metadata_ or {}
-        findings = meta.get("pii_findings") or []
-        if not isinstance(findings, list) or not findings:
-            continue
-        if meta.get("redact_pii"):
-            # Already redacted on a previous run — skip.
+        # Redacted on a previous clean (anything left is a type the user
+        # chose to keep), or only kept types found -> skip.
+        kept = set(meta.get("pii_keep_types") or [])
+        if not [f for f in unredacted_pii_findings(meta) if f.get("type") not in kept]:
             continue
         if not meta.get("cleaned_path"):
             # Doc hasn't been cleaned yet; the user should run cleaning
@@ -636,14 +640,16 @@ async def _redact_pii(
     redacted_files: list[str] = []
     for doc in targets:
         try:
+            # keep_pii_types=None: the types the user chose to keep on the
+            # last clean stay kept (the doc's ``pii_keep_types``).
             await clean_document(
                 db, project_id, int(doc.id),
                 redact=True,
                 redact_toxic=False,
+                keep_pii_types=None,
             )
-            # Annotate the redact flag so future autofix runs skip this
-            # doc — the cleaning service writes the cleaned files but
-            # doesn't set this flag itself.
+            # Cleaning records ``redact_pii`` itself now; kept for docs
+            # whose clean returned early through an older path.
             updated = dict(doc.metadata_ or {})
             updated["redact_pii"] = True
             doc.metadata_ = updated

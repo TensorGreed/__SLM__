@@ -6,8 +6,9 @@ never runs on its own (the Ship page's "Run smoke test" button / ``POST .../expo
 Steps over Ollama's HTTP API: ``GET /api/version`` (reachable?), the GGUF uploaded as a blob
 (``HEAD`` / ``POST /api/blobs/sha256:<digest>``, skipped when Ollama already has it), ``POST /api/create``
 with the package's ``Modelfile`` settings (``TEMPLATE`` / ``SYSTEM`` / ``PARAMETER``), ``POST
-/api/generate`` (one prompt, not streamed), and ``DELETE /api/delete`` -- always, once the model was
-created. ``transport`` is injectable (tests use ``httpx.MockTransport``; no real Ollama)."""
+/api/generate`` (one prompt, not streamed), and ``DELETE /api/delete`` -- always, once ``/api/create``
+was attempted (a create that timed out or errored may still have made the model; a 404 on delete is
+harmless and counts as removed). ``transport`` is injectable (tests use ``httpx.MockTransport``; no real Ollama)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -38,6 +39,11 @@ def configured_ollama_host() -> str:
     if not re.match(r"^https?://", host):
         host = f"http://{host}"
     return host
+
+
+def display_host(host: str) -> str:
+    """``host`` without any ``user:pass@`` part -- what is saved on the manifest and shown."""
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", str(host or ""))
 
 
 def parse_modelfile(text: str) -> dict[str, Any]:
@@ -122,16 +128,25 @@ async def run_ollama_smoke_test(
     host: str | None = None,
     model_name: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    progress: Callable[[float, str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Smoke-test one GGUF export folder. Never raises for an Ollama problem: the result says what
-    failed (``ok`` False, ``stage``, ``message``)."""
+    failed (``ok`` False, ``stage``, ``message``). ``progress(fraction, message)`` hears each stage
+    (the ``export_smoke_test`` Job publishes it). The saved / shown host never carries credentials."""
     host = (host or configured_ollama_host()).rstrip("/")
+    shown = display_host(host)
+
+    async def report(fraction: float, message: str) -> None:
+        if progress is not None:
+            await progress(fraction, message)
+
     prompt = str(prompt or "").strip() or DEFAULT_SMOKE_PROMPT
     name = model_name or f"brewslm-smoke-{uuid.uuid4().hex[:10]}"
     started = time.monotonic()
     result: dict[str, Any] = {
-        "ok": False, "stage": "package", "host": host, "model": name, "prompt": prompt,
-        "answer_excerpt": None, "answer_chars": 0, "timings": {}, "created": False, "deleted": None,
+        "ok": False, "stage": "package", "host": shown, "model": name, "prompt": prompt,
+        "answer_excerpt": None, "answer_chars": 0, "timings": {}, "created": False,
+        "create_attempted": False, "deleted": None,
         "message": "", "ran_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -151,17 +166,19 @@ async def run_ollama_smoke_test(
 
     async with httpx.AsyncClient(base_url=host, transport=transport, timeout=httpx.Timeout(30.0)) as client:
         result["stage"] = "connect"
+        await report(0.05, f"Connecting to Ollama at {shown}")
         try:
             version = await client.get("/api/version", timeout=5.0)
             version.raise_for_status()
             result["ollama_version"] = (version.json() or {}).get("version")
         except (httpx.HTTPError, ValueError) as exc:
             return finish(
-                f"No Ollama reachable at {host} ({type(exc).__name__}). Start Ollama there, or point "
+                f"No Ollama reachable at {shown} ({type(exc).__name__}). Start Ollama there, or point "
                 "OLLAMA_HOST at a running one, then run the smoke test again."
             )
 
         result["stage"] = "upload"
+        await report(0.15, "Uploading the GGUF")
         t0 = time.monotonic()
         try:
             digest = "sha256:" + await asyncio.to_thread(_sha256, gguf)
@@ -178,6 +195,7 @@ async def run_ollama_smoke_test(
 
         try:
             result["stage"] = "create"
+            await report(0.5, f"Loading the temporary model {name}")
             t0 = time.monotonic()
             body: dict[str, Any] = {"model": name, "files": {gguf.name: digest}, "stream": False}
             for key in ("template", "system"):
@@ -185,6 +203,9 @@ async def run_ollama_smoke_test(
                     body[key] = spec[key]
             if spec.get("parameters"):
                 body["parameters"] = spec["parameters"]
+            # Marked before the POST: a create that times out or errors may still have made the
+            # model, so the finally-block always tries to remove it.
+            result["create_attempted"] = True
             try:
                 created = await client.post("/api/create", json=body, timeout=httpx.Timeout(600.0))
             except httpx.HTTPError as exc:
@@ -195,6 +216,7 @@ async def run_ollama_smoke_test(
             result["timings"]["create_s"] = round(time.monotonic() - t0, 2)
 
             result["stage"] = "generate"
+            await report(0.7, "Asking the test prompt")
             t0 = time.monotonic()
             num_predict = spec.get("parameters", {}).get("num_predict")
             options = {"num_predict": min(int(num_predict), SMOKE_MAX_NEW_TOKENS)
@@ -224,14 +246,15 @@ async def run_ollama_smoke_test(
             result["stage"] = "done"
             return finish("The model loaded in Ollama and answered the prompt.", ok=True)
         finally:
-            if result["created"]:
+            if result["create_attempted"]:
                 try:
                     gone = await client.request("DELETE", "/api/delete", json={"model": name}, timeout=30.0)
-                    result["deleted"] = gone.status_code < 400
+                    # 404: the model was never made (or is already gone) -- nothing left behind.
+                    result["deleted"] = gone.status_code < 400 or gone.status_code == 404
                 except httpx.HTTPError:
                     result["deleted"] = False
                 if not result["deleted"]:
                     result["message"] = (
-                        f"{result['message']} The temporary model {name} could not be removed; "
-                        f"run `ollama rm {name}`."
+                        f"{result['message']} The temporary model {name} may still be loaded in Ollama at "
+                        f"{shown}; remove it with `ollama rm {name}`."
                     ).strip()

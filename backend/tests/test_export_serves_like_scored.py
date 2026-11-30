@@ -32,6 +32,7 @@ from app.services import export_service
 from app.services import ollama_smoke_service as smoke
 from app.services import provenance_service as prov
 from app.services.model_card_service import build_generic_model_card, evaluation_from_summary
+from _job_wait import wait_for_jobs_idle
 
 _CM = TestClient(app)
 
@@ -63,12 +64,24 @@ class ServeScriptTests(unittest.TestCase):
         for fmt in (ExportFormat.HUGGINGFACE, ExportFormat.DOCKER, ExportFormat.ONNX):
             ns = _load_script(fmt)
             req = ns["InferenceRequest"](prompt="What is 2+2?")
-            self.assertEqual(ns["format_prompt"](req, _ChatTokenizer()), ("<|user|>What is 2+2?<|assistant|>", "chat_template"), fmt)
+            self.assertEqual(ns["format_prompt"](req, _ChatTokenizer()), ("<|user|>What is 2+2?<|assistant|>", "chat_template", None), fmt)
             req = ns["InferenceRequest"](prompt="Q", system="Be brief.")
             self.assertEqual(ns["format_prompt"](req, _ChatTokenizer())[0], "<|system|>Be brief.<|user|>Q<|assistant|>")
             # An explicit raw request, or a tokenizer without a template: the prompt as written (eval's fallback).
-            self.assertEqual(ns["format_prompt"](ns["InferenceRequest"](prompt="Q", raw=True), _ChatTokenizer()), ("Q", "raw"))
-            self.assertEqual(ns["format_prompt"](ns["InferenceRequest"](prompt="Q", system="S"), object()), ("S\n\nQ", "raw"))
+            # The response says why it fell back.
+            self.assertEqual(
+                ns["format_prompt"](ns["InferenceRequest"](prompt="Q", raw=True), _ChatTokenizer()),
+                ("Q", "raw", "the request asked for raw"),
+            )
+            self.assertEqual(
+                ns["format_prompt"](ns["InferenceRequest"](prompt="Q", system="S"), object()),
+                ("S\n\nQ", "raw", "the tokenizer has no chat template; sent as written"),
+            )
+            # Neither a prompt nor messages: 422, nothing generated.
+            with self.assertRaises(ns["HTTPException"]) as ctx:
+                ns["require_input"](ns["InferenceRequest"]())
+            self.assertEqual(ctx.exception.status_code, 422)
+            ns["require_input"](ns["InferenceRequest"](messages=[{"role": "user", "content": "hi"}]))
             dialogue = ns["InferenceRequest"](messages=[{"role": "user", "content": "hi"}])
             self.assertEqual(ns["format_prompt"](dialogue, object())[0], "user: hi\nassistant: ")
             # Greedy by default, as evaluated (was temperature 0.7 for HF).
@@ -77,7 +90,7 @@ class ServeScriptTests(unittest.TestCase):
     def test_task_that_builds_its_own_prompt_serves_raw_by_default(self):
         ns = _load_script(ExportFormat.HUGGINGFACE, chat_template=False)
         self.assertFalse(ns["APPLY_CHAT_TEMPLATE"])
-        self.assertEqual(ns["format_prompt"](ns["InferenceRequest"](prompt="Label: x"), _ChatTokenizer()), ("Label: x", "raw"))
+        self.assertEqual(ns["format_prompt"](ns["InferenceRequest"](prompt="Label: x"), _ChatTokenizer()), ("Label: x", "raw", None))
         with mock.patch.dict("os.environ", {"CHAT_TEMPLATE": "off"}):
             self.assertFalse(_load_script(ExportFormat.HUGGINGFACE)["APPLY_CHAT_TEMPLATE"])
 
@@ -87,6 +100,17 @@ class ServeScriptTests(unittest.TestCase):
             self.assertIn('host=os.getenv("HOST", "127.0.0.1")', script, fmt)
             self.assertNotIn('host="0.0.0.0"', script, fmt)
             self.assertIn("ENV HOST=0.0.0.0", export_service._generate_dockerfile(fmt), fmt)
+
+    def test_builtin_serve_plan_passes_host_and_port_to_serve_py(self):
+        from app.services import serve_service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = serve_service._build_builtin_template(
+                run_dir=Path(tmp), export_format="huggingface", host="0.0.0.0", port=9001, prompt="hi",
+            )
+        self.assertIn("HOST=0.0.0.0 PORT=9001 python serve.py", plan["command"])
+        self.assertEqual((plan["launch_spec"]["env"]["HOST"], plan["launch_spec"]["env"]["PORT"]), ("0.0.0.0", "9001"))
+        self.assertFalse(any("adjust script" in n for n in plan["notes"]))
 
     def test_gguf_uses_the_files_chat_template_else_raw_completion(self):
         ns = _load_script(ExportFormat.GGUF, gguf_name="quantized_4bit.gguf", gguf_params={"num_predict": 64})
@@ -114,6 +138,10 @@ class ServeScriptTests(unittest.TestCase):
         ns["llm"] = FakeLlama(None)
         out = asyncio.run(ns["generate"](ns["InferenceRequest"](prompt="2+2?")))
         self.assertEqual((calls[-1][0], calls[-1][1], out.prompt_format), ("raw", "2+2?", "raw"))
+        self.assertEqual(out.prompt_format_note, "the GGUF file carries no chat template; sent as written")
+        with self.assertRaises(ns["HTTPException"]) as ctx:
+            asyncio.run(ns["generate"](ns["InferenceRequest"](prompt="  ")))
+        self.assertEqual(ctx.exception.status_code, 422)
 
     def test_chat_default_follows_the_eval_handler_rule(self):
         exp = SimpleNamespace(id=1, config={"task_type": "classification"})
@@ -143,8 +171,10 @@ def _gguf_package(root: Path) -> Path:
 
 
 class _FakeOllama:
-    def __init__(self, *, answer: str = "I can help with questions.", has_blob: bool = False):
+    def __init__(self, *, answer: str = "I can help with questions.", has_blob: bool = False,
+                 create_error: Exception | None = None, delete_status: int = 200):
         self.answer, self.has_blob, self.calls = answer, has_blob, []
+        self.create_error, self.delete_status = create_error, delete_status
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -158,11 +188,13 @@ class _FakeOllama:
             request.read()
             return httpx.Response(201)
         if path == "/api/create":
+            if self.create_error is not None:
+                raise self.create_error
             return httpx.Response(200, json={"status": "success"})
         if path == "/api/generate":
             return httpx.Response(200, json={"response": self.answer, "eval_count": 7})
         if path == "/api/delete":
-            return httpx.Response(200)
+            return httpx.Response(self.delete_status)
         return httpx.Response(404)
 
 
@@ -224,6 +256,32 @@ class OllamaSmokeTests(unittest.TestCase):
         self.assertIn("No Ollama reachable at http://ollama.test:1", result["message"])
         self.assertFalse(result["created"])
 
+    def test_a_create_that_errors_is_still_cleaned_up_404_is_harmless(self):
+        fake = _FakeOllama(create_error=httpx.ReadTimeout("slow"), delete_status=404)
+        result = asyncio.run(smoke.run_ollama_smoke_test(
+            _gguf_package(self.root), host="http://ollama.test:1", model_name="brewslm-smoke-x",
+            transport=httpx.MockTransport(fake),
+        ))
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["created"])
+        self.assertTrue(result["create_attempted"])
+        self.assertEqual(fake.calls[-1][1], "/api/delete", "delete runs even though create errored")
+        self.assertTrue(result["deleted"], "a 404 on delete means nothing was left behind")
+        self.assertNotIn("ollama rm", result["message"])
+
+    def test_a_failed_delete_names_the_model_and_host_and_drops_credentials(self):
+        fake = _FakeOllama(delete_status=500)
+        result = asyncio.run(smoke.run_ollama_smoke_test(
+            _gguf_package(self.root), host="http://user:secret@ollama.test:1", model_name="brewslm-smoke-y",
+            transport=httpx.MockTransport(fake),
+        ))
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["deleted"])
+        self.assertIn("brewslm-smoke-y", result["message"])
+        self.assertIn("ollama rm brewslm-smoke-y", result["message"])
+        self.assertEqual(result["host"], "http://ollama.test:1")
+        self.assertNotIn("secret", json.dumps(result))
+
     def test_configured_host_comes_from_ollama_host(self):
         with mock.patch.dict("os.environ", {"OLLAMA_HOST": "10.1.2.3:9999"}):
             self.assertEqual(smoke.configured_ollama_host(), "http://10.1.2.3:9999")
@@ -275,6 +333,42 @@ class SmokeEndpointTests(unittest.TestCase):
         res = _CM.post(f"/api/projects/{self.pid}/export/{eid}/smoke-test", json={})
         self.assertEqual(res.status_code, 400, res.text)
         self.assertEqual(_CM.post(f"/api/projects/{self.pid}/export/987654/smoke-test", json={}).status_code, 404)
+        self.assertEqual(
+            _CM.post(f"/api/projects/{self.pid}/export/{eid}/smoke-test?async_job=true", json={}).status_code, 400,
+            "a bad request is refused before any Job starts",
+        )
+
+    def _run_async(self, fake: "_FakeOllama", eid: int) -> dict:
+        real = smoke.run_ollama_smoke_test
+
+        async def with_fake(run_dir, **kw):
+            kw["transport"] = httpx.MockTransport(fake)
+            return await real(run_dir, **kw)
+
+        with mock.patch.object(smoke, "run_ollama_smoke_test", with_fake):
+            res = _CM.post(f"/api/projects/{self.pid}/export/{eid}/smoke-test?async_job=true", json={"prompt": "Hi"})
+            self.assertEqual(res.status_code, 202, res.text)
+            job = res.json()
+            self.assertEqual(job["kind"], "export_smoke_test")
+            self.assertEqual(job["params"]["export_id"], eid)
+            wait_for_jobs_idle(_CM)
+        return _CM.get(f"/api/jobs/{job['id']}").json()
+
+    def test_async_job_runs_the_smoke_test_and_records_it(self):
+        eid = self._export(ExportFormat.GGUF)
+        job = self._run_async(_FakeOllama(), eid)
+        self.assertEqual(job["status"], "succeeded", job)
+        self.assertTrue(job["result"]["ok"])
+        listed = {e["id"]: e for e in _CM.get(f"/api/projects/{self.pid}/export/list").json()}
+        self.assertTrue(listed[eid]["manifest"]["smoke_test"]["ok"])
+
+    def test_async_job_fails_with_the_message_when_the_model_answers_nothing(self):
+        eid = self._export(ExportFormat.GGUF)
+        job = self._run_async(_FakeOllama(answer=" "), eid)
+        self.assertEqual(job["status"], "failed", job)
+        self.assertIn("empty", job["error"])
+        listed = {e["id"]: e for e in _CM.get(f"/api/projects/{self.pid}/export/list").json()}
+        self.assertFalse(listed[eid]["manifest"]["smoke_test"]["ok"], "the failed result is still recorded")
 
 
 class ModelCardTests(unittest.TestCase):
@@ -297,6 +391,12 @@ class ModelCardTests(unittest.TestCase):
         self.assertIn("https://brewslm.com", card)
         self.assertIn("apply_chat_template", card)
         self.assertIn("## Limitations", card)
+
+    def test_rows_without_paired_evidence_are_not_called_paired(self):
+        summary = {**self.SUMMARY, "evidence": {}}
+        card = build_generic_model_card(base_model="org/base-1b", task="qa", evaluation=evaluation_from_summary(summary))
+        self.assertIn("120 rows evaluated", card)
+        self.assertNotIn("paired rows", card)
 
     def test_no_comparison_makes_no_score_claim(self):
         self.assertIsNone(evaluation_from_summary({"verdict": "not_evaluated", "headline": None}))

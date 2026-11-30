@@ -79,7 +79,7 @@ Content type: `application/json` — `CleanRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
-| `redact_pii_types` | `string[] \\| null` | no |  |
+| `keep_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
@@ -113,7 +113,7 @@ Content type: `application/json` — `CleanBatchRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
-| `redact_pii_types` | `string[] \\| null` | no |  |
+| `keep_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
@@ -159,7 +159,7 @@ Content type: `application/json` — `CleanBatchRequest`
 | `redact_pii` | `boolean` | no |  |
 | `redact_toxicity` | `boolean` | no |  |
 | `remove_page_furniture` | `boolean \\| null` | no |  |
-| `redact_pii_types` | `string[] \\| null` | no |  |
+| `keep_pii_types` | `string[] \\| null` | no |  |
 
 **Responses**
 
@@ -190,7 +190,8 @@ Content type: `application/json` — `RedactionPreviewRequest`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `document_ids` | `integer[]` | yes |  |
-| `redact_pii_types` | `string[] \\| null` | no |  |
+| `keep_pii_types` | `string[] \\| null` | no |  |
+| `remove_page_furniture` | `boolean \\| null` | no |  |
 
 **Responses**
 

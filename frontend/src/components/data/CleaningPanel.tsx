@@ -79,6 +79,7 @@ interface RedactionPreview {
         before: string;
         after: string;
     }>;
+    documents?: Array<{ document_id: number; filename?: string; status: string }>;
 }
 
 const PII_TYPE_LABEL: Record<string, string> = {
@@ -197,12 +198,12 @@ export default function CleaningPanel({ projectId, onNextStep , extraDetails = [
         try {
             const res = await api.post<RedactionPreview>(
                 `/projects/${projectId}/cleaning/redaction-preview`,
-                { document_ids: acceptedDocs.map((d) => d.id) },
+                { document_ids: acceptedDocs.map((d) => d.id), remove_page_furniture: removePageFurniture },
             );
             const found = res.data;
             if (!found || !found.matches) {
                 setIsCleaning(false);
-                await runCleaning(true, null);
+                await runCleaning(true, []);
                 return;
             }
             setPreview(found);
@@ -216,17 +217,22 @@ export default function CleaningPanel({ projectId, onNextStep , extraDetails = [
     };
 
     const confirmPreview = async (withRedaction: boolean) => {
-        const types = previewTypes;
+        const ticked = previewTypes;
+        // Send the UNTICKED types as the exclusion: every other type is
+        // redacted, including one the preview did not see (a document it
+        // could not read yet, a match it did not show).
+        const kept = preview ? Object.keys(preview.by_type).filter((t) => !ticked.includes(t)) : [];
         setPreview(null);
-        if (!withRedaction || types.length === 0) {
+        if (!withRedaction || ticked.length === 0) {
             setRedactPii(false);
             await runCleaning(false, null);
             return;
         }
-        await runCleaning(true, types);
+        await runCleaning(true, kept);
     };
 
-    const runCleaning = async (redact: boolean, types: string[] | null) => {
+    /** ``keep``: PII types left as they are (the rest are redacted); null when redaction is off. */
+    const runCleaning = async (redact: boolean, keep: string[] | null) => {
         const acceptedDocs = acceptedDocsNow();
         const skippedDocs = documents.length - acceptedDocs.length;
         setIsCleaning(true);
@@ -241,7 +247,7 @@ export default function CleaningPanel({ projectId, onNextStep , extraDetails = [
                     document_ids: acceptedDocs.map((d) => d.id),
                     chunk_size: chunkSize,
                     redact_pii: redact,
-                    ...(redact && types ? { redact_pii_types: types } : {}),
+                    ...(redact && keep ? { keep_pii_types: keep } : {}),
                     redact_toxicity: redactToxicity,
                     remove_page_furniture: removePageFurniture,
                 },
@@ -375,6 +381,15 @@ export default function CleaningPanel({ projectId, onNextStep , extraDetails = [
                                 </li>
                             ))}
                         </ul>
+                        {(preview.documents ?? []).some((d) => d.status === 'not_processed') && (
+                            <p className="form-hint" data-testid="cleaning-preview-unread">
+                                Not scanned (no text yet), redacted with every type when cleaned:{' '}
+                                {(preview.documents ?? [])
+                                    .filter((d) => d.status === 'not_processed')
+                                    .map((d) => d.filename ?? `#${d.document_id}`)
+                                    .join(', ')}
+                            </p>
+                        )}
                         {preview.examples.length > 0 && (
                             <ul className="cleaning-preview__examples">
                                 {preview.examples.map((ex, i) => (

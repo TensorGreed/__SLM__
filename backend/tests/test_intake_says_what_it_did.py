@@ -121,25 +121,50 @@ class RedactionPreviewAndCleanTests(_Base):
         self.assertFalse(docs[doc_id].get("chunk_count"), "not cleaned by the preview")
 
         only_email = self.client.post(
-            f"{self.base}/cleaning/redaction-preview", json={"document_ids": [doc_id], "redact_pii_types": ["email"]}
+            f"{self.base}/cleaning/redaction-preview", json={"document_ids": [doc_id], "keep_pii_types": ["phone"]}
         ).json()
         self.assertEqual((only_email["by_type"], only_email["rows_changed"]), ({"email": 1}, 1))
 
-    def test_preview_skips_pending_and_rejects_unknown_types(self):
-        pending = self.seed_doc("notes.txt", None, status=DocumentStatus.PENDING)
-        body = self.client.post(f"{self.base}/cleaning/redaction-preview", json={"document_ids": [pending]}).json()
-        self.assertEqual(body["documents"][0]["status"], "not_processed")
-        self.assertEqual(body["matches"], 0)
+    def test_preview_reads_unextracted_text_like_cleaning_and_rejects_unknown_types(self):
+        # No .extracted.txt yet: cleaning would synthesize it from the file,
+        # so the preview scans the same text (in memory, writing nothing).
+        unread = self.seed_doc("notes.txt", None, status=DocumentStatus.PENDING)
+        path = Path(settings.DATA_DIR) / "intake-tests" / str(self.pid) / "notes.txt"
+        path.write_text("reach me at someone@example.org", encoding="utf-8")
+        body = self.client.post(f"{self.base}/cleaning/redaction-preview", json={"document_ids": [unread]}).json()
+        self.assertEqual(body["documents"][0]["status"], "text")
+        self.assertEqual(body["by_type"], {"email": 1})
+        self.assertFalse(path.with_suffix(".extracted.txt").exists(), "preview writes nothing")
+        path.write_text("   ", encoding="utf-8")
+        empty = self.client.post(f"{self.base}/cleaning/redaction-preview", json={"document_ids": [unread]}).json()
+        self.assertEqual(empty["documents"][0]["status"], "not_processed")
+        self.assertEqual(empty["matches"], 0)
         bad = self.client.post(
-            f"{self.base}/cleaning/redaction-preview", json={"document_ids": [pending], "redact_pii_types": ["phon"]}
+            f"{self.base}/cleaning/redaction-preview", json={"document_ids": [unread], "keep_pii_types": ["phon"]}
         )
         self.assertEqual(bad.status_code, 400, bad.text)
+
+    def test_preview_drops_page_furniture_like_cleaning(self):
+        doc_id = self.seed_doc("manual.txt", None)
+        path = Path(settings.DATA_DIR) / "intake-tests" / str(self.pid) / "manual.txt"
+        pages = [
+            f"Contact desk@corp.example for copies\nBody text of page {i} about the topic at hand.\n"
+            f"More body text here {'call 555 123 4567' if i == 2 else 'nothing else'}.\nPage {i} of 5"
+            for i in range(1, 6)
+        ]
+        path.with_suffix(".extracted.txt").write_text("\n\f\n".join(pages), encoding="utf-8")
+        on = self.client.post(f"{self.base}/cleaning/redaction-preview", json={"document_ids": [doc_id]}).json()
+        self.assertEqual(on["by_type"], {"phone": 1}, "the repeated header is furniture: cleaning drops it")
+        off = self.client.post(
+            f"{self.base}/cleaning/redaction-preview", json={"document_ids": [doc_id], "remove_page_furniture": False}
+        ).json()
+        self.assertEqual(off["by_type"], {"email": 5, "phone": 1})
 
     def test_clean_keeps_chosen_types_and_reports_what_it_did(self):
         doc_id = self.seed_doc("faq.jsonl", ROWS)
         resp = self.client.post(
             f"{self.base}/cleaning/clean",
-            json={"document_id": doc_id, "redact_pii": True, "redact_pii_types": ["email"], "redact_toxicity": False},
+            json={"document_id": doc_id, "redact_pii": True, "keep_pii_types": ["phone"], "redact_toxicity": False},
         )
         self.assertEqual(resp.status_code, 200, resp.text)
         result = resp.json()
@@ -252,3 +277,72 @@ class HubImportCacheTests(_Base):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class KeptTypesAreHonouredTests(_Base):
+    """The redaction choice is stored on the document; a type the preview
+    never saw is still redacted (exclusion, not inclusion); Data Health and
+    its autofix keep what the user kept."""
+
+    def _meta(self, doc_id: int) -> dict:
+        async def go() -> dict:
+            async with async_session_factory() as db:
+                return dict((await db.get(RawDocument, doc_id)).metadata_ or {})
+
+        return asyncio.run(go())
+
+    def _set_meta(self, doc_id: int, **values) -> None:
+        async def go() -> None:
+            async with async_session_factory() as db:
+                doc = await db.get(RawDocument, doc_id)
+                doc.metadata_ = {**(doc.metadata_ or {}), **values}
+                await db.commit()
+
+        asyncio.run(go())
+
+    def test_unlisted_types_are_still_redacted_and_the_choice_is_stored(self):
+        rows = [{"q": "x", "a": "mail a@b.com, call 555 123 4567, ssn 123-45-6789"}]
+        doc_id = self.seed_doc("rows.jsonl", rows)
+        result = self.client.post(
+            f"{self.base}/cleaning/clean", json={"document_id": doc_id, "redact_pii": True, "keep_pii_types": ["phone"]}
+        ).json()
+        self.assertEqual(result["pii_redacted_types"], ["email", "ssn"])
+        meta = self._meta(doc_id)
+        self.assertEqual((meta["redact_pii"], meta["pii_keep_types"]), (True, ["phone"]))
+        # A later clean that does not say keeps the stored choice.
+        again = self.client.post(f"{self.base}/cleaning/clean", json={"document_id": doc_id, "redact_pii": True}).json()
+        self.assertEqual(again["pii_kept_types"], ["phone"])
+        reset = self.client.post(
+            f"{self.base}/cleaning/clean", json={"document_id": doc_id, "redact_pii": True, "keep_pii_types": []}
+        ).json()
+        self.assertEqual(reset["pii_kept_types"], [])
+
+    def test_data_health_and_autofix_keep_the_kept_types(self):
+        doc_id = self.seed_doc("note.txt", None)
+        path = Path(settings.DATA_DIR) / "intake-tests" / str(self.pid) / "note.txt"
+        path.write_text("Mail a@b.com or call 555 123 4567 for the long answer to this question.", encoding="utf-8")
+        cleaned = self.client.post(
+            f"{self.base}/cleaning/clean", json={"document_id": doc_id, "redact_pii": True, "keep_pii_types": ["phone"]}
+        )
+        self.assertEqual(cleaned.status_code, 200, cleaned.text)
+        findings = [{"type": "email", "match": "a@b.com", "position": 5}, {"type": "phone", "match": "555", "position": 20}]
+        self._set_meta(doc_id, pii_findings=findings)
+        health = self.client.get(f"{self.base}/data-health").json()
+        signal = next(s for g in health["groups"] for s in g["signals"] if s["id"] == "cleaning.pii_unredacted")
+        self.assertEqual(signal["severity"], "ok")
+        self.assertIn("kept as you chose: phone", signal["headline"])
+        preview = self.client.post(f"{self.base}/data-health/autofix/preview", json={"fix_kind": "redact_pii"})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()["would_apply_count"], 0)
+
+        # Cleaned once with redaction off, the stored keep list still holds:
+        # the autofix redacts the email and keeps the phone.
+        off = self.client.post(f"{self.base}/cleaning/clean", json={"document_id": doc_id, "redact_pii": False})
+        self.assertEqual(off.status_code, 200, off.text)
+        self._set_meta(doc_id, pii_findings=findings)
+        fixed = self.client.post(f"{self.base}/data-health/autofix", json={"fix_kind": "redact_pii"})
+        self.assertEqual(fixed.status_code, 200, fixed.text)
+        self.assertEqual(fixed.json()["applied_count"], 1)
+        text = path.with_suffix(".cleaned.txt").read_text(encoding="utf-8")
+        self.assertIn("[REDACTED_EMAIL]", text)
+        self.assertIn("555 123 4567", text)

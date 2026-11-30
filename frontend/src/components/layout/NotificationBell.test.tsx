@@ -265,6 +265,7 @@ describe('NotificationBell', () => {
         ['documents_qa_flow', '/project/3/train#documents-qa-flow'],
         ['seed_documents', '/project/3/data#seed-documents'],
         ['benchmark_eval', '/project/3/results?tab=compare#external-benchmarks'],
+        ['export_smoke_test', '/project/3/ship?stage=package'],
     ])('deep-links a %s job to the new workspace URL', async (kind, expected) => {
         const payload = {
             data: {
@@ -382,6 +383,16 @@ describe('NotificationBell', () => {
             result: { verdicts: { pass: 3, fail: 0, unsure: 0 }, batch: { fell_back: 1 } },
         });
         expect(jobOutcomeSummary(batched as never)).toBe('pass 3 \u00b7 fail 0 \u00b7 unsure 0 \u00b7 via batch (half price), 1 request redone directly');
+    });
+
+    it('summarises a smoke-test job: export, time, host, and a model left behind', () => {
+        const job = jobFixture({
+            kind: 'export_smoke_test', status: 'succeeded',
+            result: { export_id: 7, ok: true, host: 'http://localhost:11434', timings: { total_s: 4.2 }, deleted: false, model: 'brewslm-smoke-e7-ab' },
+        });
+        expect(jobOutcomeSummary(job as never)).toBe(
+            'export #7 answered \u00b7 4.2 s \u00b7 http://localhost:11434 \u00b7 temporary model brewslm-smoke-e7-ab not removed',
+        );
     });
 
     it('summarises a reference-labelling job as labels written and rows skipped', () => {

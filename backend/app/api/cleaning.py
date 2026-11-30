@@ -30,9 +30,10 @@ class CleanRequest(BaseModel):
     # Drop repeated page headers / footers / page numbers (documents with
     # page breaks). None = what the document was last cleaned with, else on.
     remove_page_furniture: bool | None = None
-    # PII types to redact (``cleaning_service.PII_PATTERNS`` keys); None = all.
-    # The redaction preview lets the user keep a type before cleaning applies.
-    redact_pii_types: list[str] | None = None
+    # PII types to keep as they are (``cleaning_service.PII_PATTERNS`` keys);
+    # every other type is redacted. None = what the document was last cleaned
+    # keeping (else nothing). The redaction preview lets the user untick a type.
+    keep_pii_types: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_overlap(self):
@@ -50,9 +51,10 @@ class CleanBatchRequest(BaseModel):
     # Drop repeated page headers / footers / page numbers (documents with
     # page breaks). None = what the document was last cleaned with, else on.
     remove_page_furniture: bool | None = None
-    # PII types to redact (``cleaning_service.PII_PATTERNS`` keys); None = all.
-    # The redaction preview lets the user keep a type before cleaning applies.
-    redact_pii_types: list[str] | None = None
+    # PII types to keep as they are (``cleaning_service.PII_PATTERNS`` keys);
+    # every other type is redacted. None = what the document was last cleaned
+    # keeping (else nothing). The redaction preview lets the user untick a type.
+    keep_pii_types: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_overlap(self):
@@ -78,7 +80,7 @@ async def clean_single(
             req.redact_pii,
             req.redact_toxicity,
             remove_page_furniture=req.remove_page_furniture,
-            redact_pii_types=req.redact_pii_types,
+            keep_pii_types=req.keep_pii_types,
         )
         return result
     except ValueError as e:
@@ -105,7 +107,7 @@ async def clean_batch(
                 req.redact_pii,
                 req.redact_toxicity,
                 remove_page_furniture=req.remove_page_furniture,
-                redact_pii_types=req.redact_pii_types,
+                keep_pii_types=req.keep_pii_types,
             )
             results.append(result)
         except Exception as e:
@@ -135,7 +137,7 @@ async def clean_batch_async(
     """
 
     try:
-        _validate_types(req.redact_pii_types)
+        _validate_types(req.keep_pii_types)
     except ValueError as e:
         raise HTTPException(400, str(e))
     task = start_clean_batch_task(
@@ -146,14 +148,16 @@ async def clean_batch_async(
         redact_pii=req.redact_pii,
         redact_toxicity=req.redact_toxicity,
         remove_page_furniture=req.remove_page_furniture,
-        redact_pii_types=req.redact_pii_types,
+        keep_pii_types=req.keep_pii_types,
     )
     return task.to_dict()
 
 
 class RedactionPreviewRequest(BaseModel):
     document_ids: list[int] = Field(..., min_length=1, max_length=1000)
-    redact_pii_types: list[str] | None = None
+    keep_pii_types: list[str] | None = None
+    # Same meaning as on the clean calls, so the preview scans the text cleaning would.
+    remove_page_furniture: bool | None = None
 
 
 @router.post("/redaction-preview")
@@ -166,7 +170,10 @@ async def redaction_preview(
     fields / rows / documents touched, a few before / after examples. Writes
     nothing; the Prepare step shows it before cleaning applies redaction."""
     try:
-        return await preview_redaction(db, project_id, req.document_ids, redact_pii_types=req.redact_pii_types)
+        return await preview_redaction(
+            db, project_id, req.document_ids,
+            keep_pii_types=req.keep_pii_types, remove_page_furniture=req.remove_page_furniture,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
 

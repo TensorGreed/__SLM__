@@ -64,7 +64,12 @@ def _build_builtin_template(
         gguf_files = sorted(model_dir.glob("*.gguf"))
         if gguf_files:
             model_path = f"./model/{gguf_files[0].name}"
-    command = f"cd {shlex.quote(str(run_dir))} && MODEL_PATH={shlex.quote(model_path)} python serve.py"
+    # serve.py binds HOST (default 127.0.0.1) and PORT (default 8080): pass the plan's own, so a non-local
+    # host or another port is what the server actually listens on.
+    command = (
+        f"cd {shlex.quote(str(run_dir))} && MODEL_PATH={shlex.quote(model_path)} "
+        f"HOST={shlex.quote(str(host))} PORT={int(port)} python serve.py"
+    )
     health_url = f"http://{host}:{port}/health"
     generate_url = f"http://{host}:{port}/generate"
     smoke_payload = {
@@ -99,12 +104,13 @@ def _build_builtin_template(
         },
         "notes": [
             f"Run from export directory: {run_dir}",
-            "Default server port in generated script is 8080; adjust script or environment if needed.",
+            f"serve.py listens on HOST={host} PORT={port} (set in the command and launch environment); "
+            "without them it defaults to 127.0.0.1:8080.",
         ],
         "launch_spec": {
             "cwd": str(run_dir),
             "argv": ["python", "serve.py"],
-            "env": {"MODEL_PATH": model_path},
+            "env": {"MODEL_PATH": model_path, "HOST": str(host), "PORT": str(int(port))},
         },
     }
 

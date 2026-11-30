@@ -280,10 +280,12 @@ Content type: `application/json` — `ExportServePlanRequest \| null`
 
 **Smoke Test Export**
 
-Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``): a
-temporary model from the package's Modelfile answers one prompt, then is removed. 200 with
-``ok: false`` + ``message`` when Ollama is unreachable or the model fails; 400 for a non-GGUF /
-unfinished export; 404 for an unknown export.
+Opt-in smoke test of a completed GGUF export on the configured Ollama (``OLLAMA_HOST``, shared
+with synthetic data and the judge): a temporary model from the package's Modelfile answers one
+prompt, then is removed. Inline: 200 with ``ok: false`` + ``message`` when Ollama is unreachable or
+the model fails. ``?async_job=true``: 202 + an ``export_smoke_test`` Job (the UI's path); the Job
+fails with that message when the test fails. Either way the result lands on the export manifest as
+``smoke_test``. 400 for a non-GGUF / unfinished export; 404 for an unknown export.
 
 **Parameters**
 
@@ -291,6 +293,7 @@ unfinished export; 404 for an unknown export.
 |---|---|---|---|---|
 | `project_id` | `path` | `integer` | yes |  |
 | `export_id` | `path` | `integer` | yes |  |
+| `async_job` | `query` | `boolean` | no |  |
 
 **Request body** (optional)
 

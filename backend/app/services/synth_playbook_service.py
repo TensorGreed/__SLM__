@@ -1118,7 +1118,8 @@ async def _run_playbook(
             raise ValueError(
                 "Paraphrase examples come from the practice answer key (validation rows) only, and it has "
                 "no rows. Your final answer key is held out for testing and is never reworded into training "
-                "data. Add practice answer-key rows (or split some off) and run the playbook again."
+                "data. Open Data > Labels, pick \"Practice answer key\" in the Answer key panel, add rows "
+                "(Import file), then run the playbook again."
             )
         gold_rows = dev_rows
     if not gold_rows and not uses_code_seeds and not uses_grid and not uses_documents:

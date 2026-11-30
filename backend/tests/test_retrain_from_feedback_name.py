@@ -64,10 +64,12 @@ def test_audit_record_is_saved_on_the_experiment_config():
     settings.AUTH_ENABLED = False
     composed = {"effective_train_path": "/x/train.jsonl", "playground_rows": 7}
     try:
+        project_dir = settings.DATA_DIR / "projects"
         with TestClient(app) as client:
             resp = client.post("/api/projects", json={"name": f"retrain-audit-{uuid.uuid4().hex[:8]}"})
             assert resp.status_code == 201, resp.text
             pid = int(resp.json()["id"])
+            composed["effective_train_path"] = str(project_dir / str(pid) / "alignment" / "train.jsonl")
             with patch.object(training_api, "compose_alignment_training_dataset", return_value=composed), \
                     patch.object(training_api, "filter_preference_dataset_by_quality", return_value={"target_path": "/x/filtered.jsonl", "keep_count": 5}), \
                     patch.object(training_api, "resolve_alignment_recipe", return_value={"resolved_config": {"num_epochs": 1}, "recipe": {"training_mode": "dpo"}}), \
@@ -81,12 +83,17 @@ def test_audit_record_is_saved_on_the_experiment_config():
             got = client.get(f"/api/projects/{pid}/training/experiments")
             assert got.status_code == 200, got.text
             (row,) = [e for e in got.json() if int(e["id"]) == exp_id]
-            audit = (row.get("config") or {}).get("_audit")
+            config = row.get("config") or {}
+            audit = config.get("_audit")
             assert row["training_mode"] == "dpo"
+            # The validated config: num_epochs coerced, TrainingConfig defaults filled, train_file kept.
+            assert config["num_epochs"] == 1 and "chat_template" in config
+            assert config["train_file"] == "/x/filtered.jsonl"
     finally:
         settings.AUTH_ENABLED = prev_auth
     assert audit is not None, "audit record persisted"
     assert audit["source"] == "retrain_from_feedback"
     assert (audit["playground_rows"], audit["rows_after_filter"], audit["quality_threshold"]) == (7, 5, 4.0)
     assert audit["recipe_id"] == "recipe.alignment.dpo.fast"
-    assert audit["composition_report"] == composed
+    assert audit["composition_report"] == {**composed, "effective_train_path": "alignment/train.jsonl"}, \
+        "paths relative to the project folder"

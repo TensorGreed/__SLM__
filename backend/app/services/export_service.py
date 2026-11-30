@@ -925,18 +925,15 @@ async def run_export(
             packaged_quantization_label(export, [gguf_file] if gguf_file is not None else copied_model_files)
             if export.export_format in COMPRESSED_EXPORT_FORMATS else (export.quantization or "none")
         )
+        # How serve.py (and the model card) format prompts: the way held-out eval formatted them. A GGUF
+        # package's Modelfile follows the same decision (``gguf_package_template``).
+        serve_chat = serve_chat_template_default(project_id, experiment)
         gguf_decoding = None
         gguf_params: dict[str, Any] | None = None
         if export.export_format == ExportFormat.GGUF and gguf_file is not None:
             gguf_params, gguf_source = await gguf_decoding_params(db, experiment.id)
-            from app.services.gguf_chat_template import modelfile_template
-
             exp_cfg = experiment.config if isinstance(experiment.config, dict) else {}
-            gguf_template = modelfile_template(
-                gguf_template_dirs(experiment),
-                use_tokenizer_chat_template=exp_cfg.get("use_tokenizer_chat_template") is not False,
-                chat_wrap=training_chat_wrap(experiment),
-            )
+            gguf_template = gguf_package_template(serve_chat, experiment)
             gguf_decoding = write_gguf_decoding(
                 run_dir, gguf_file, gguf_params, gguf_source,
                 template=gguf_template,
@@ -952,8 +949,6 @@ async def run_export(
         from app.services.seed_selection_service import selection_for_experiment
 
         seed_selection = await selection_for_experiment(db, experiment)
-        # How serve.py (and the model card) format prompts: the way held-out eval formatted them.
-        serve_chat = serve_chat_template_default(project_id, experiment)
         span_package = None
         reader_package = None
         generic_card = None
@@ -1121,7 +1116,12 @@ async def run_export(
                 )
                 + (
                     (
-                        f"- Chat template: Modelfile TEMPLATE written from the tokenizer's chat template the run was "
+                        (
+                            "- Chat template: none -- the Modelfile TEMPLATE passes the prompt through as written "
+                            f"(system message, blank line, prompt), like serve.py ({gguf_decoding['template'].get('reason')})\n"
+                        )
+                        if gguf_decoding["template"].get("family") == "raw"
+                        else f"- Chat template: Modelfile TEMPLATE written from the tokenizer's chat template the run was "
                         f"trained with ({gguf_decoding['template']['family']}"
                         + (", with its default system message" if gguf_decoding["template"].get("default_system") else "")
                         + ")\n"
@@ -1377,14 +1377,9 @@ class SmokeTestUnsupported(ValueError):
     """The export is not something the Ollama smoke test can run (not GGUF / not completed)."""
 
 
-async def run_export_smoke_test(
-    db: AsyncSession, project_id: int, export_id: int, *, prompt: str | None = None, transport: Any = None,
-) -> dict[str, Any]:
-    """Opt-in Ollama smoke test of a completed GGUF export (``ollama_smoke_service``): a temporary model
-    from the package's Modelfile, one prompt, a non-empty answer, the model removed. The result is kept on
-    the export manifest as ``smoke_test`` (the latest run). ValueError: export not found."""
-    from app.services.ollama_smoke_service import run_ollama_smoke_test
-
+async def check_export_smoke_testable(db: AsyncSession, project_id: int, export_id: int) -> tuple[Export, Path]:
+    """The export + its run folder, or ValueError (not found) / SmokeTestUnsupported (not a completed
+    GGUF export). The async endpoint calls it before starting the Job, so a bad request is a 4xx."""
     export = (
         await db.execute(select(Export).where(Export.id == export_id, Export.project_id == project_id))
     ).scalar_one_or_none()
@@ -1400,8 +1395,23 @@ async def run_export_smoke_test(
     run_dir = _resolve_export_run_dir_from_export(export)
     if run_dir is None:
         raise SmokeTestUnsupported("Export run directory not found. Run the export again.")
+    return export, run_dir
+
+
+async def run_export_smoke_test(
+    db: AsyncSession, project_id: int, export_id: int, *, prompt: str | None = None, transport: Any = None,
+    progress: Any = None,
+) -> dict[str, Any]:
+    """Opt-in Ollama smoke test of a completed GGUF export (``ollama_smoke_service``): a temporary model
+    from the package's Modelfile, one prompt, a non-empty answer, the model removed. The result is kept on
+    the export manifest as ``smoke_test`` (the latest run). ValueError: export not found. It loads the
+    model into the configured ``OLLAMA_HOST`` -- the same Ollama synthetic data and the judge use."""
+    from app.services.ollama_smoke_service import run_ollama_smoke_test
+
+    export, run_dir = await check_export_smoke_testable(db, project_id, export_id)
     result = await run_ollama_smoke_test(
         run_dir, prompt=prompt, model_name=f"brewslm-smoke-e{export_id}-{uuid.uuid4().hex[:8]}", transport=transport,
+        progress=progress,
     )
     result["export_id"] = export_id
     manifest = dict(export.manifest) if isinstance(export.manifest, dict) else {}
@@ -1878,6 +1888,7 @@ _SERVE_PROMPT_FORMAT = '''# Prompt format: the same as BrewSLM's held-out evalua
 # tokenizer's chat template (add_generation_prompt) when the model has one; else the raw prompt
 # (a system message ahead of it, or "role: content" lines + "assistant: " for a dialogue).
 # CHAT_TEMPLATE=off (or "raw": true on a request) sends the prompt exactly as written.
+PACKAGE_CHAT_DEFAULT = "__CHAT_DEFAULT__" == "on"
 APPLY_CHAT_TEMPLATE = os.getenv("CHAT_TEMPLATE", "__CHAT_DEFAULT__").strip().lower() not in {"off", "0", "false", "no", "raw"}
 
 
@@ -1908,17 +1919,38 @@ def plain_prompt(req, messages) -> str:
     return req.prompt
 
 
-def format_prompt(req, tok) -> tuple[str, str]:
-    """(text the model is given, "chat_template" | "raw")."""
+def require_input(req) -> None:
+    """422 when the request has neither a prompt nor messages (nothing to answer)."""
+    if not (req.prompt or "").strip() and not req.messages:
+        raise HTTPException(status_code=422, detail="Send a non-empty `prompt` or `messages`.")
+
+
+def raw_reason(req) -> str | None:
+    """Why a request is sent as written although the package defaults to the chat template (None: it is not)."""
+    if not APPLY_CHAT_TEMPLATE:
+        return "CHAT_TEMPLATE is off"
+    if req.raw:
+        return "the request asked for raw"
+    return None
+
+
+def format_prompt(req, tok) -> tuple[str, str, str | None]:
+    """(text the model is given, "chat_template" | "raw", why it fell back to raw or None)."""
     messages = chat_messages(req)
-    if APPLY_CHAT_TEMPLATE and not req.raw and getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template"):
-        try:
-            text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            if isinstance(text, str) and text.strip():
-                return text, "chat_template"
-        except Exception:
-            pass
-    return plain_prompt(req, messages), "raw"
+    note = raw_reason(req)
+    if note is None:
+        if not (getattr(tok, "chat_template", None) and hasattr(tok, "apply_chat_template")):
+            note = "the tokenizer has no chat template; sent as written"
+        else:
+            try:
+                text = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+                if isinstance(text, str) and text.strip():
+                    return text, "chat_template", None
+                note = "the chat template rendered empty text; sent as written"
+            except Exception as exc:
+                note = f"the chat template failed ({type(exc).__name__}); sent as written"
+    # CHAT_TEMPLATE off as the package's own default (the task builds its own prompt) is not a fallback.
+    return plain_prompt(req, messages), "raw", (note if PACKAGE_CHAT_DEFAULT else None)
 '''
 
 
@@ -1930,6 +1962,37 @@ def _serve_prompt_format(*, chat_template: bool, max_tokens: str, temperature: s
     )
 
 
+RAW_PROMPT_MODELFILE_TEMPLATE = "{{ if .System }}{{ .System }}\n\n{{ end }}{{ .Prompt }}"
+
+
+def gguf_package_template(serve_chat: dict[str, Any], experiment: Any) -> dict[str, Any]:
+    """The ONE chat-template decision of a GGUF package: serve.py's default (``CHAT_TEMPLATE``), the
+    Modelfile's TEMPLATE and so the Ollama smoke test (which loads that Modelfile) all follow it.
+
+    ``serve_chat`` (``serve_chat_template_default``, eval's rule) decides. Chat template on -> the Modelfile
+    carries the run's chat template (``gguf_chat_template.modelfile_template``), or a note when it cannot
+    (Ollama then uses the GGUF's own template, as serve.py does). Off (the task builds its own prompt) -> a
+    pass-through TEMPLATE, so Ollama also sends the prompt as written (system message, blank line, prompt:
+    serve.py's ``plain_prompt``) instead of the GGUF's chat template. Returns the template block
+    ``write_gguf_decoding`` takes, plus ``chat_template`` (bool) and ``serve_reason``."""
+    from app.services.gguf_chat_template import modelfile_template
+
+    if not serve_chat.get("apply"):
+        return {
+            "written": True, "family": "raw", "source": "prompt as written", "default_system": False,
+            "reason": str(serve_chat.get("reason") or ""),
+            "lines": [f'TEMPLATE """{RAW_PROMPT_MODELFILE_TEMPLATE}"""'],
+            "chat_template": False, "serve_reason": serve_chat.get("reason"),
+        }
+    cfg = experiment.config if isinstance(getattr(experiment, "config", None), dict) else {}
+    block = modelfile_template(
+        gguf_template_dirs(experiment),
+        use_tokenizer_chat_template=cfg.get("use_tokenizer_chat_template") is not False,
+        chat_wrap=training_chat_wrap(experiment),
+    )
+    return {**block, "chat_template": True, "serve_reason": serve_chat.get("reason")}
+
+
 def serving_release_note(export_format: ExportFormat, serve_chat: dict[str, Any]) -> str:
     """RELEASE_NOTES "Serving" lines: how serve.py formats prompts and where it listens."""
     if export_format not in {ExportFormat.HUGGINGFACE, ExportFormat.DOCKER, ExportFormat.ONNX, ExportFormat.GGUF}:
@@ -1937,14 +2000,16 @@ def serving_release_note(export_format: ExportFormat, serve_chat: dict[str, Any]
             "- Serving: serve.py is a stub for this format (integrate your runtime); it listens on HOST "
             "(default 127.0.0.1) and PORT (default 8080).\n"
         )
+    gguf = export_format == ExportFormat.GGUF
+    who = "`python serve.py` and the Modelfile (Ollama) both" if gguf else "`python serve.py`"
     fmt = (
-        "wraps each request in the model's chat template, as evaluated"
-        + (" (the GGUF file's own template)" if export_format == ExportFormat.GGUF else "")
+        ("wrap" if gguf else "wraps") + " each request in the model's chat template, as evaluated"
+        + (" (serve.py uses the GGUF file's own template)" if gguf else "")
         if serve_chat.get("apply")
-        else f"sends prompts as written ({serve_chat.get('reason')})"
+        else ("send" if gguf else "sends") + f" prompts as written ({serve_chat.get('reason')})"
     )
     return (
-        f"- Serving: `python serve.py` {fmt}; CHAT_TEMPLATE=off sends raw prompts. It listens on HOST "
+        f"- Serving: {who} {fmt}; CHAT_TEMPLATE=off makes serve.py send raw prompts. serve.py listens on HOST "
         "(default 127.0.0.1, this machine only) and PORT (default 8080); the Dockerfile sets HOST=0.0.0.0 so "
         "the container is reachable. Greedy decoding by default, as evaluated.\n"
     )
@@ -2028,6 +2093,8 @@ class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
     prompt_format: str = "raw"
+    # Why the prompt went in as written although the package defaults to the chat template.
+    prompt_format_note: str | None = None
 
 
 @app.on_event("startup")
@@ -2056,7 +2123,8 @@ async def generate(req: InferenceRequest):
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
     import torch
 
-    text_in, prompt_format = format_prompt(req, tokenizer)
+    require_input(req)
+    text_in, prompt_format, prompt_note = format_prompt(req, tokenizer)
     inputs = tokenizer(text_in, return_tensors="pt")
     if torch.cuda.is_available():
         inputs = {k: v.to("cuda") for k, v in inputs.items()}
@@ -2074,7 +2142,10 @@ async def generate(req: InferenceRequest):
     prompt_tokens = inputs["input_ids"].shape[-1]
     generated_tokens = output_ids[0][prompt_tokens:]
     text = tokenizer.decode(generated_tokens, skip_special_tokens=True)
-    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format)
+    return InferenceResponse(
+        text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format,
+        prompt_format_note=prompt_note,
+    )
 
 
 @app.get("/health")
@@ -2117,6 +2188,8 @@ class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
     prompt_format: str = "raw"
+    # Why the prompt went in as written although the package defaults to the chat template.
+    prompt_format_note: str | None = None
 
 
 def gguf_chat_template(model) -> str | None:
@@ -2147,6 +2220,7 @@ async def startup():
 async def generate(req: InferenceRequest):
     if llm is None:
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
+    require_input(req)
     sampling = dict(
         max_tokens=req.max_tokens,
         temperature=req.temperature,
@@ -2156,7 +2230,10 @@ async def generate(req: InferenceRequest):
         min_p=__MIN_P__,
     )
     messages = chat_messages(req)
-    if APPLY_CHAT_TEMPLATE and not req.raw and gguf_chat_template(llm):
+    note = raw_reason(req)
+    if note is None and not gguf_chat_template(llm):
+        note = "the GGUF file carries no chat template; sent as written"
+    if note is None:
         # The GGUF's own chat template renders the turns, as evaluation rendered them.
         out = llm.create_chat_completion(messages=messages, **sampling)
         choice = out.get("choices", [{}])[0]
@@ -2170,6 +2247,8 @@ async def generate(req: InferenceRequest):
         text=text,
         tokens_used=int(usage.get("total_tokens", 0)),
         prompt_format=prompt_format,
+        # CHAT_TEMPLATE=off is the package's own choice when the task builds its own prompt: no note then.
+        prompt_format_note=note if PACKAGE_CHAT_DEFAULT else None,
     )
 
 
@@ -2223,6 +2302,8 @@ class InferenceResponse(BaseModel):
     text: str
     tokens_used: int
     prompt_format: str = "raw"
+    # Why the prompt went in as written although the package defaults to the chat template.
+    prompt_format_note: str | None = None
 
 
 @app.on_event("startup")
@@ -2251,7 +2332,8 @@ async def startup():
 async def generate(req: InferenceRequest):
     if model is None or tokenizer is None:
         raise HTTPException(status_code=503, detail=f"Model not ready: {load_error}")
-    text_in, prompt_format = format_prompt(req, tokenizer)
+    require_input(req)
+    text_in, prompt_format, prompt_note = format_prompt(req, tokenizer)
     inputs = tokenizer(text_in, return_tensors="pt")
     output_ids = model.generate(
         **inputs,
@@ -2266,7 +2348,10 @@ async def generate(req: InferenceRequest):
     prompt_tokens = inputs["input_ids"].shape[-1]
     generated_tokens = output_ids[0][prompt_tokens:]
     text = tokenizer.decode(generated_tokens, skip_special_tokens=True)
-    return InferenceResponse(text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format)
+    return InferenceResponse(
+        text=text, tokens_used=int(generated_tokens.shape[-1]), prompt_format=prompt_format,
+        prompt_format_note=prompt_note,
+    )
 
 
 @app.get("/health")

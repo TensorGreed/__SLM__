@@ -18,7 +18,7 @@ import { benchmarkHeadlineLabel } from '../../api/benchmarks';
 import { cancelJob, dismissJob, type Job } from '../../api/jobs';
 import { percent, pipelinePath, topFirstWrongStage } from '../../api/pipelines';
 import { useJobsStore } from '../../stores/jobsStore';
-import { dataStepPath, resultsPath, settingsPath, stagePath, trainSectionPath } from '../../utils/workspaceRoutes';
+import { dataStepPath, resultsPath, settingsPath, shipPath, stagePath, trainSectionPath } from '../../utils/workspaceRoutes';
 import { liftDisplay, mcnemarText, metricDisplayName, preGuardNote, shortEvidenceText } from '../evaluation/liftEvidence';
 import { formatMetricDelta, formatMetricValue } from '../evaluation/metricVocabulary';
 import { toast } from '../../stores/toastStore';
@@ -86,6 +86,10 @@ function jobDeepLink(job: Job): string | null {
     }
     if (job.kind === 'benchmark_eval' && job.project_id) {
         return resultsPath(job.project_id, 'compare') + '#external-benchmarks';
+    }
+    if (job.kind === 'export_smoke_test' && job.project_id) {
+        // The export's row on Ship > Package shows the recorded result.
+        return shipPath(job.project_id, 'package');
     }
     if (job.kind === 'pipeline_eval') {
         // Project-less: the run lives under /pipelines, not a project.
@@ -260,6 +264,17 @@ function jobOutcomeSummaryBase(job: Job): string | null {
             const redone = typeof batch.fell_back === 'number' && batch.fell_back > 0 ? batch.fell_back : 0;
             parts.push(`via batch (half price)${redone ? `, ${redone} request${redone === 1 ? '' : 's'} redone directly` : ''}`);
         }
+        return parts.length ? parts.join(' · ') : null;
+    }
+
+    if (job.kind === 'export_smoke_test') {
+        const parts: string[] = [];
+        const exportId = typeof r.export_id === 'number' ? r.export_id : job.params?.export_id;
+        if (typeof exportId === 'number') parts.push(`export #${exportId} answered`);
+        const t = (r.timings || {}) as Record<string, unknown>;
+        if (typeof t.total_s === 'number') parts.push(`${t.total_s} s`);
+        if (typeof r.host === 'string' && r.host) parts.push(r.host);
+        if (r.deleted === false && typeof r.model === 'string') parts.push(`temporary model ${r.model} not removed`);
         return parts.length ? parts.join(' · ') : null;
     }
 

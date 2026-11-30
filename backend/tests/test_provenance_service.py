@@ -39,6 +39,15 @@ class LicenceTests(unittest.TestCase):
         self.assertEqual(prov.licence_flags("ISC"), [], "'nc' inside another token is not NC")
         self.assertEqual(prov.licence_flags("CC-BY-SA-4.0"), [])
 
+    def test_documents_without_a_licence_keep_the_unknown_warning(self):
+        docs = [SimpleNamespace(license_info="MIT"), SimpleNamespace(license_info=None), SimpleNamespace(license_info="MIT")]
+        licence = prov._licence_from_documents(docs)
+        self.assertEqual(licence, "MIT; unknown")
+        self.assertEqual(prov.licence_flags(licence), ["unknown"])
+        self.assertEqual(prov._licence_from_documents([SimpleNamespace(license_info="MIT")]), "MIT")
+        self.assertIsNone(prov._licence_from_documents([SimpleNamespace(license_info="")]))
+        self.assertEqual(prov.licence_flags("CC-BY-NC-4.0; unknown"), ["unknown", "non_commercial"])
+
     def test_usage_rules(self):
         self.assertEqual(prov.effective_usage(None), "any")
         self.assertEqual(prov.effective_usage(SimpleNamespace(source_kind="upload", usage="eval")), "eval")

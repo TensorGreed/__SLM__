@@ -520,14 +520,19 @@ async def _cleaning_group(
     # "pii_redacted" flag instead.
     pii_total = 0
     pii_findings_present = False
+    kept_types: set[str] = set()
     for d in cleaned_docs:
         findings = (d.metadata_ or {}).get("pii_findings") or []
         if isinstance(findings, list):
             pii_total += len(findings)
             if findings:
                 pii_findings_present = True
+        if (d.metadata_ or {}).get("redact_pii"):
+            kept_types.update(str(t) for t in (d.metadata_ or {}).get("pii_keep_types") or [])
     # A doc that ran cleaning with redact=False keeps PII in the text;
-    # a doc with redact=True has redact_pii=True in metadata.
+    # a doc with redact=True has redact_pii=True in metadata (cleaning
+    # records it, with the types the user chose to keep in
+    # ``pii_keep_types`` — those are a choice, not a gap).
     any_redacted = any(
         bool((d.metadata_ or {}).get("redact_pii")) for d in cleaned_docs
     )
@@ -595,10 +600,16 @@ async def _cleaning_group(
         signals.append(_make_signal(
             id="cleaning.pii_unredacted",
             severity="ok",
-            headline=f"PII detected and redacted ({pii_total} finding(s) redacted).",
-            plain_english="The cleaning step found personal information and replaced it with [REDACTED] before the text reaches training.",
+            headline=(
+                f"PII detected and redacted ({pii_total} finding(s))"
+                + (f"; kept as you chose: {', '.join(sorted(kept_types))}." if kept_types else ".")
+            ),
+            plain_english=(
+                "The cleaning step found personal information and replaced it with [REDACTED] before the text reaches training."
+                + (" The types you chose to keep were left as they are." if kept_types else "")
+            ),
             why_it_matters="",
-            context={"pii_findings": pii_total, "redacted": True},
+            context={"pii_findings": pii_total, "redacted": True, "kept_types": sorted(kept_types)},
         ))
 
     # Low-quality fraction.

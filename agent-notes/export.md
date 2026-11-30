@@ -208,11 +208,33 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
 - **Opt-in Ollama smoke test (slice 4A)** — `services/ollama_smoke_service.py` (`run_ollama_smoke_test`, httpx
   async, injectable `transport`): `GET /api/version` -> blob `HEAD`/`POST /api/blobs/sha256:<d>` -> `POST /api/create`
   {model, files, template, system, parameters from `parse_modelfile(Modelfile)`} -> `POST /api/generate` (num_predict
-  capped at 128) -> `DELETE /api/delete` (always once created). Host = `configured_ollama_host()` (env `OLLAMA_HOST`,
-  the synth backend's default, scheme added). Never raises for Ollama trouble: `{ok, stage, message, ...}`.
-  `export_service.run_export_smoke_test` (GGUF + COMPLETED only, else `SmokeTestUnsupported` -> 400) stores the result
-  as `manifest.smoke_test`; route `POST /export/{id}/smoke-test`. UI: `components/export/ExportSmokeTest.tsx` in a
-  completed GGUF Releases row (`export-smoke-test-<id>`, result `export-smoke-result-<id>`). The suite's
+  capped at 128) -> `DELETE /api/delete` (always once `/api/create` was ATTEMPTED -- `create_attempted` is set before
+  the POST, since a timed-out create may still have made the model; a 404 on delete counts as removed; a failed
+  delete's message names the model + host and `ollama rm <name>`). Host = `configured_ollama_host()` (env
+  `OLLAMA_HOST`, the synth backend's default, scheme added); the saved / shown host is `display_host` (no
+  `user:pass@`). It LOADS A MODEL INTO THAT OLLAMA -- the same one synthetic data and the LLM judge use (memory /
+  queueing shared while it runs). Never raises for Ollama trouble: `{ok, stage, message, ...}`; `progress(fraction,
+  message)` hears each stage. `export_service.check_export_smoke_testable` (GGUF + COMPLETED only, else
+  `SmokeTestUnsupported` -> 400; unknown -> 404) + `run_export_smoke_test` store the result as `manifest.smoke_test`.
+  Route `POST /export/{id}/smoke-test`: inline 200 by default; `?async_job=true` -> 202 + an `export_smoke_test` Job
+  (checks first, so a bad request is a 4xx and no Job; the runner commits the manifest, then raises with the
+  message when `ok` is false -- a failed test is a FAILED Job, never a silent "Done"). The bell deep-links it to Ship
+  > Package and summarises "export #N answered · <total> s · <host>" (+ "temporary model ... not removed"); the 202
+  wakes the bell's poll (`jobWake`). UI: `components/export/ExportSmokeTest.tsx` uses the async path, polls `GET
+  /jobs/{id}` (2 s) and then reads the recorded result from `GET /export/list` (pass or fail), in a completed GGUF
+  Releases row (`export-smoke-test-<id>`, progress `export-smoke-progress-<id>`, result `export-smoke-result-<id>`).
+- **One chat-template decision per GGUF package (slice 4 review)** — `export_service.gguf_package_template(serve_chat,
+  experiment)`: `serve_chat_template_default` (eval's rule) decides once; serve.py's `CHAT_TEMPLATE` default, the
+  Modelfile TEMPLATE and so the smoke test follow it. On -> `gguf_chat_template.modelfile_template` (the run's template,
+  or a note: Ollama uses the GGUF's own, as serve.py does). Off (task builds its own prompt) -> a pass-through
+  `TEMPLATE """{{ if .System }}{{ .System }}\n\n{{ end }}{{ .Prompt }}"""` (family `raw`), i.e. serve.py's
+  `plain_prompt`, never the GGUF's chat template. The "Serving" release-notes line names serve.py and the Modelfile
+  together; the "Chat template" line says "none -- passes the prompt through" for `raw`. serve.py (all formats)
+  answers 422 with neither `prompt` nor `messages` (`require_input`) and returns `prompt_format_note` (why it fell
+  back to raw: no tokenizer / GGUF template, render failed, request raw, `CHAT_TEMPLATE` off; None when off is the
+  package's own default). `serve_service._build_builtin_template` (builtin.fastapi) passes the plan's `HOST` /
+  `PORT` in the command and `launch_spec.env`. Tests: `test_export_scoping_and_merge.py`
+  (`test_serve_py_modelfile_and_notes_agree_on_the_chat_template`), `test_export_serves_like_scored.py`. The suite's
   `ollama --version` check is labelled as a CLI check only; vLLM / TGI "smoke" checks are likewise install checks
   (unchanged). Tests mock Ollama (`httpx.MockTransport`) -- never a real :11434.
 - **Export list carries the manifest (slice 4A)** — `GET /export/list` now returns `manifest`, `export_format` and
@@ -224,10 +246,13 @@ Detail notes split out of CLAUDE.md. Read when working on this area.
   for this run). Education-only / no-expert-advice warning before `## Model`, brewslm.com links, prompt format
   follows `serving.chat_template`, `pipeline_tag` text-classification only when the saved config's architecture is
   `*ForSequenceClassification`. `manifest.model_card` {kind: generic, evaluated, split, metric, verdict, rows,
-  eval_result_id}; `exportModelCard.ts` names it.
+  eval_result_id}; `exportModelCard.ts` names it. "N paired rows" only when the count is the paired evidence's `n`
+  (`rows_paired`); a fallback to `evaluated_samples` reads "N rows evaluated".
 - **Release-notes licences + rows (slice 4A, X)** — `provenance_service.export_provenance`: licence = source's, else
   its documents' `license_info` (`licence_source: documents`), else the counts manifest's recorded `licence`
-  (`recorded`); counts entries whose source id no longer exists are listed (`current: false`). New keys
+  (`recorded`); counts entries whose source id no longer exists are listed (`current: false`). Documents of which
+  some carry no licence give "<licence>; unknown" (`_licence_from_documents`), and `licence_flags` flags a "; "-joined
+  licence with an unknown part, so the unknown-licence warning is not suppressed. New keys
   `per_source_counts`, `unattributed`, `split_totals` (+ `split_totals_from`; from the counts + unattributed, else
   the prepared manifest's `splits`). `release_notes_section`: "licence not recorded" (was "unknown"), "rows not
   recorded per source" instead of 0/0/0, "Rows in the splits" + "Rows not traced to a source" lines.
